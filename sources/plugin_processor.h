@@ -86,6 +86,9 @@ private:
     void process_changes();
     void process_messages();
     void process_parameter_changes();
+    void write_part_changes(unsigned part_number);
+    void mark_parts_as_stale(const Bank_Id &bank, unsigned program);
+    void refresh_stale_parts();
     bool have_pending_changes() const;
     void move_user_backlog();
     void flush_changes_nonrt();
@@ -99,7 +102,7 @@ public:
     void finish_handling_messages();
     void edit_part(const Messages::User::EditPart &body);
 
-    void set_instrument_parameters_notifying_host(unsigned part_number);
+    void set_instrument_parameters_notifying_host(unsigned part_number, bool keep_changed_levels = false);
 
     // What a part plays, for an editor in another process. The generation
     // changes when something else than an edit of this editor replaces it.
@@ -237,6 +240,14 @@ private:
         Atomic_Selection selection;  // of the instrument in the parameters
     };
     Part_Version part_version_[16];
+
+    // Under the player's lock: what the parameters of a part were when they were
+    // last equal to its program or written to it, and the parts whose program
+    // has changed since
+    Instrument part_base_[16];
+    std::bitset<16> stale_parts_;
+    uint32_t last_program_change_ = 0;
+    static constexpr uint32_t stale_parts_delay_ms = 200;
 
     std::bitset<16> midi_channel_mask_;
     std::atomic<unsigned> midi_channel_note_count_[16] {};

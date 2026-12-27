@@ -175,4 +175,4 @@ notice = ["wclap/licenses/DMXOPN2.txt"]
 [upstream]
 repository = "https://github.com/jpcima/ADLplug"
 commit = "d22fec03db1ab6458c22ea036217983cfb2a82a1"
-changes = "Built for WebAssembly. Without the original's instrument banks, the cores of MAME, Genesis Plus GX and Neko Project II and the logos of the cores, with a bank of its own and MIT licensed ones instead, real-time safety and bug fixes, see wclap/NOTES.md."
+changes = "Built for WebAssembly. Without the original's instrument banks, the cores of MAME, Genesis Plus GX and Neko Project II and the logos of the cores, with a bank of its own and MIT licensed ones instead, real-time safety and bug fixes (among them: moving a part's level no longer undoes edits and loaded banks), see wclap/NOTES.md."

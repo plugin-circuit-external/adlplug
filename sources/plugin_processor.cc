@@ -477,6 +477,7 @@ void AdlplugAudioProcessor::process_changes()
 
     process_messages();
     process_parameter_changes();
+    refresh_stale_parts();
 }
 
 void AdlplugAudioProcessor::process_messages()
@@ -511,10 +512,77 @@ static bool equal_parameters(const Instrument &parameters, Instrument ins)
     return parameters.equal_instrument_except_delays(ins);
 }
 
+static Instrument with_levels_of(Instrument ins, const Instrument &other)
+{
+    for (unsigned op = 0; op < 4; ++op)
+        ins.level(op, other.level(op));
+    return ins;
+}
+
+void AdlplugAudioProcessor::write_part_changes(unsigned part_number)
+{
+    if (!unmark_parameter_as_changed(Cb_Instrument1 + part_number))
+        return;
+
+    // The program may have been changed through another part since this one took
+    // its parameters. What is still as it was then must not get into it.
+    Bank_Manager &bm = *bank_manager_;
+    const Instrument ins = parameter_block_->part[part_number].instrument();
+    const Instrument base = part_base_[part_number];
+    const bool edited = !equal_parameters(ins, with_levels_of(base, ins));
+    bool moved = false;
+    for (unsigned op = 0; op < 4; ++op)
+        moved = moved || ins.level(op) != base.level(op);
+    if (!edited && !moved)
+        return;
+    part_base_[part_number] = ins;
+
+    const Selection sel = selection_[part_number];
+    Instrument current;
+    Instrument next = ins;
+    if (bm.find_program(sel.bank, sel.program, current)) {
+        if (!edited)
+            next = current;
+        for (unsigned op = 0; op < 4; ++op)
+            next.level(op, (ins.level(op) != base.level(op)) ? ins.level(op) : current.level(op));
+        // it keeps its measured durations and whatever has no parameter
+        if (equal_parameters(next, current)) {
+            mark_parts_as_stale(sel.bank, sel.program);
+            return;
+        }
+    }
+    if (bm.load_program(
+            sel.bank, sel.program, next,
+            Bank_Manager::LP_Notify|Bank_Manager::LP_NeedMeasurement|Bank_Manager::LP_KeepName))
+        mark_parts_as_stale(sel.bank, sel.program);
+}
+
+void AdlplugAudioProcessor::mark_parts_as_stale(const Bank_Id &bank, unsigned program)
+{
+    for (unsigned p = 0; p < 16; ++p) {
+        const Selection sel = selection_[p];
+        if (sel.bank == bank && sel.program == program)
+            stale_parts_.set(p);
+    }
+    last_program_change_ = Time::getMillisecondCounter();
+}
+
+void AdlplugAudioProcessor::refresh_stale_parts()
+{
+    // Not while the program is still changing: some hosts send back what they are
+    // told a bit later, which would then be an older level through another part
+    if (stale_parts_.none() || Time::getMillisecondCounter() - last_program_change_ < stale_parts_delay_ms)
+        return;
+
+    for (unsigned p = 0; p < 16; ++p) {
+        if (stale_parts_.test(p))
+            set_instrument_parameters_notifying_host(p, true);
+    }
+}
+
 void AdlplugAudioProcessor::process_parameter_changes()
 {
     Player &pl = *player_;
-    Bank_Manager &bm = *bank_manager_;
     Parameter_Block &pb = *parameter_block_;
 
     if (unmark_parameter_as_changed(Cb_ChipSettings)) {
@@ -533,21 +601,8 @@ void AdlplugAudioProcessor::process_parameter_changes()
         }
     }
 
-    for (unsigned p = 0; p < 16; ++p) {
-        if (unmark_parameter_as_changed(Cb_Instrument1 + p)) {
-            Instrument ins = pb.part[p].instrument();
-            const Selection sel = selection_[p];
-            // The parameters also change when another program is selected. The
-            // instrument is the same then, and keeps its measured durations
-            // and whatever has no parameter.
-            Instrument current;
-            if (bm.find_program(sel.bank, sel.program, current) && equal_parameters(ins, current))
-                continue;
-            bm.load_program(
-                sel.bank, sel.program, ins,
-                Bank_Manager::LP_Notify|Bank_Manager::LP_NeedMeasurement|Bank_Manager::LP_KeepName);
-        }
-    }
+    for (unsigned p = 0; p < 16; ++p)
+        write_part_changes(p);
 
     if (unmark_parameter_as_changed(Cb_GlobalParameters)) {
         Instrument_Global_Parameters gp = pb.global_parameters();
@@ -785,9 +840,9 @@ void AdlplugAudioProcessor::handle_message(const Buffered_Message &msg)
             (body.need_measurement ? Bank_Manager::LP_NeedMeasurement : 0) |
             (body.notify_back ? Bank_Manager::LP_Notify : 0);
         if (bm.load_program(body.bank, body.program, body.instrument, flags)) {
-            const Selection sel = selection_[body.part];
-            if (body.bank == sel.bank && body.program == sel.program)
-                set_instrument_parameters_notifying_host(body.part);
+            mark_parts_as_stale(body.bank, body.program);
+            if (stale_parts_.test(body.part))
+                set_instrument_parameters_notifying_host(body.part, true);
         }
         break;
     }
@@ -800,7 +855,8 @@ void AdlplugAudioProcessor::handle_message(const Buffered_Message &msg)
             (body.notify_back ? Bank_Manager::LP_Notify : 0);
         Instrument ins;
         ins.blank(false);
-        bm.load_program(body.bank, body.program, ins, flags);
+        if (bm.load_program(body.bank, body.program, ins, flags))
+            mark_parts_as_stale(body.bank, body.program);
         break;
     }
     case (unsigned)User_Message::DeleteInstrument: {
@@ -831,6 +887,7 @@ void AdlplugAudioProcessor::handle_message(const Buffered_Message &msg)
         auto &body = *(const Messages::User::SelectProgram *)data;
         Selection sel = selection_[body.part];
         if (sel.bank != body.bank || sel.program != body.program) {
+            write_part_changes(body.part);  // they are for the program before
             sel.bank = body.bank;
             sel.program = body.program;
             selection_[body.part] = sel;
@@ -847,7 +904,7 @@ void AdlplugAudioProcessor::handle_message(const Buffered_Message &msg)
         mark_for_notification(Cb_ActivePart);
         // The instrument may have been changed through another part, or by
         // loading a bank
-        set_instrument_parameters_notifying_host(body.part);
+        set_instrument_parameters_notifying_host(body.part, true);
         break;
     }
     case (unsigned)User_Message::SetBankTitle: {
@@ -882,7 +939,7 @@ void AdlplugAudioProcessor::finish_handling_messages()
     bank_manager_->send_measurement_requests();
 }
 
-void AdlplugAudioProcessor::set_instrument_parameters_notifying_host(unsigned part_number)
+void AdlplugAudioProcessor::set_instrument_parameters_notifying_host(unsigned part_number, bool keep_changed_levels)
 {
     Instrument ins;
     Bank_Manager &bm = *bank_manager_;
@@ -891,18 +948,32 @@ void AdlplugAudioProcessor::set_instrument_parameters_notifying_host(unsigned pa
     const Selection old_sel = version.selection;
     Parameter_Block &pb = *parameter_block_;
 
+    // An editor knows that the levels change on their own: with only these, its
+    // next edit is still one of this instrument
     const bool found = bm.find_program(sel.bank, sel.program, ins);
+    const Instrument old_ins = pb.part[part_number].instrument();
     const bool replaced = sel.bank != old_sel.bank || sel.program != old_sel.program ||
-        (found && !equal_parameters(pb.part[part_number].instrument(), ins));
+        (found && !equal_parameters(old_ins, with_levels_of(ins, old_ins)));
 
     ++version.writes;
     if (replaced) {
         version.selection = sel;
         ++version.generation;
     }
-    if (found)
-        pb.part[part_number].set_instrument(ins);
+    if (found) {
+        Instrument &base = part_base_[part_number];
+        Instrument new_ins = ins;
+        for (unsigned op = 0; keep_changed_levels && op < 4; ++op) {
+            // what has just been set is not in the program yet
+            if (old_ins.level(op) != base.level(op))
+                new_ins.level(op, old_ins.level(op));
+        }
+        pb.part[part_number].set_instrument(new_ins);
+        // read again: the parameters limit what a file may have beyond their range
+        base = with_levels_of(pb.part[part_number].instrument(), ins);
+    }
     ++version.writes;
+    stale_parts_.reset(part_number);
 }
 
 void AdlplugAudioProcessor::edit_part(const Messages::User::EditPart &body)
@@ -919,6 +990,7 @@ void AdlplugAudioProcessor::edit_part(const Messages::User::EditPart &body)
         for (unsigned op = 0; op < 4; ++op)
             ins.level(op, current.level(op));
         pb.part[body.part].set_instrument(ins);
+        write_part_changes(body.part);  // the next message may be about the program
     }
     version.edit = body.edit;
     ++version.writes;

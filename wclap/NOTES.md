@@ -70,6 +70,10 @@ Not tested: a native host with the page, other browsers beyond the kit's check, 
   - a note held with the sostenuto pedal whose voice was taken by another could hang
   - numbers from states and messages were used without a check, and names of 32 characters read too far
   - names in UTF-8 were shown wrongly and could be cut within a character
+  - when the host moved a level of a part, that part's whole outdated instrument replaced its program, and with it what the user had
+    edited through another part or loaded with a bank (all parts but the drums start on the same program). Now only what has changed
+    in the part goes into the program. The other parts that play it follow 0.2 s after the last change, not at once: a host that sends
+    back late what it is told would otherwise never come to rest
 - **Edits of a part** name the program they were made for (`User_Message::EditPart`). The module refuses one that arrives after the part
   plays something else, by MIDI or a state of the host: it would overwrite that program with the sound of the one before.
 - **Dialogs** are asynchronous.
