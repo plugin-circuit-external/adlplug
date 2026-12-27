@@ -68,6 +68,10 @@ bool check_user_message(User_Message tag, const void *data, unsigned size) noexc
         User::LoadInstrument msg;
         return read_message(msg, data, size) && msg.part < 16 && check_program(msg.bank, msg.program);
     }
+    case User_Message::EditPart: {
+        User::EditPart msg;
+        return read_message(msg, data, size) && msg.part < 16 && check_program(msg.bank, msg.program);
+    }
     case User_Message::CreateInstrument: {
         User::CreateInstrument msg;
         return read_message(msg, data, size) && check_program(msg.bank, msg.program);

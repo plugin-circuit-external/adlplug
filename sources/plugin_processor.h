@@ -5,6 +5,7 @@
 
 #pragma once
 #include "plugin_state.h"
+#include "messages.h"
 #include "dsp/dc_filter.h"
 #include "dsp/vu_monitor.h"
 #include "adl/instrument.h"
@@ -14,6 +15,7 @@
 #include <folly/AtomicBitSet.h>
 #include <atomic>
 #include <bitset>
+#include <cmath>
 #include <deque>
 #include <memory>
 #include <vector>
@@ -95,8 +97,21 @@ public:
     bool handle_midi(const uint8_t *data, unsigned len);
     void handle_message(const Buffered_Message &msg);
     void finish_handling_messages();
+    void edit_part(const Messages::User::EditPart &body);
 
     void set_instrument_parameters_notifying_host(unsigned part_number);
+
+    // What a part plays, for an editor in another process. The generation
+    // changes when something else than an edit of this editor replaces it.
+    struct Part_Snapshot {
+        Bank_Id bank {0, 0, false};
+        uint8_t program = 0;
+        uint32_t generation = 0;
+        uint32_t edit = 0;  // the last one that was handled
+        Instrument instrument;
+    };
+    // Main thread. False if the audio thread is just changing it
+    bool read_part(unsigned part_number, Part_Snapshot &snapshot) const;
 
     void send_program_change_from_selection(unsigned part);
 
@@ -214,6 +229,15 @@ private:
     };
     Atomic_Selection selection_[16];
 
+    // Written by whoever holds the banks, or by the audio thread on MIDI
+    struct Part_Version {
+        std::atomic<uint32_t> writes {0};  // odd while the part is changed
+        std::atomic<uint32_t> generation {1};
+        std::atomic<uint32_t> edit {0};
+        Atomic_Selection selection;  // of the instrument in the parameters
+    };
+    Part_Version part_version_[16];
+
     std::bitset<16> midi_channel_mask_;
     std::atomic<unsigned> midi_channel_note_count_[16] {};
     std::atomic<uint32_t> midi_channel_note_active_[16][4] {};
@@ -223,7 +247,8 @@ private:
 
     unsigned active_part_ = 0;
 
-    static constexpr double output_limit = 100.0;
+    // Hosts may take 100 and more for a fault
+    const double output_limit = std::nextafter(100.0f, 0.0f);
 
     static constexpr unsigned bank_title_size_max = 64;
     char bank_title_[bank_title_size_max + 1] {};

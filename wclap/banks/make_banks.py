@@ -22,9 +22,9 @@ OFF = 99  # dB: silent
 
 def S(c=1, m=1, i=1.0, a=.004, d=4, s=OFF, r=.25, ma=.002, md=None, ms=OFF, mr=None, fb=0, l=0, cent=0, vib=0, trem=0, ks=1, vel=1, am=0):
     """c, m: multiples of the note's frequency. i: modulation index in radians (am=1: level of m in dB below the loudest instead).
-    a: attack, d: decay by 60 dB, r: release by 60 dB, all in seconds. s: level in dB below the peak at which a held note stays, OFF: it
-    fades away. ma, md, ms, mr: the same for the modulator. fb: feedback of the modulator, 0 to 7. l: dB below the loudest. ks: shorter
-    envelopes for higher notes. vel: 1 if the modulator should be softer on high notes, too."""
+    a: attack, d: decay by 60 dB, r: release by 60 dB, all in seconds, for middle C or the key of the drum. s: level in dB below the peak at which a held note stays, OFF: it
+    fades away. ma, md, ms, mr: the same for the modulator. fb: feedback of the modulator, 0 to 7. l: dB below the loudest. ks: envelopes
+    get shorter towards higher notes, by half every two octaves on the OPL3 and every four on the OPN2. vel: 1 if the modulator should be softer on high notes, too."""
     md = d if md is None else md
     mr = r if mr is None else mr
     return dict(c=c, m=m, i=i, a=a, d=d, s=s, r=r, ma=ma, md=md, ms=ms, mr=mr, fb=fb, l=l, cent=cent, vib=vib, trem=trem, ks=ks, vel=vel, am=am)
@@ -217,7 +217,7 @@ MELODIC = [
     P(S(c=1, m=4, i=1.4, d=1.6, md=.4, r=.6), S(c=2, m=5, i=1.0, d=1, md=.3, r=.5, l=4, cent=8)),
     pluck(5, 1.5, .12, .03, fb=4),
     P(S(c=.5, m=1, i=1.8, d=.7, md=.12, fb=3, r=.4)),
-    P(S(c=.5, m=.5, i=1.8, d=1, md=.25, r=.5)),
+    P(S(c=1, m=1, i=1.8, d=1, md=.25, r=.5)),
     P(S(c=.5, m=1, i=2.8, d=.8, md=.3, fb=5, r=.4)),
     P(S(c=5, m=8, i=6, a=1.2, d=2, r=.08, ma=.4, md=9, fb=7)),
     # noises
@@ -297,29 +297,44 @@ def index_level(i):
     return OFF if i <= 0 else 20 * math.log10(8 * math.pi / i)
 
 
-def opl_rates(a, d, s, r):
-    # A decay of 96 dB takes 39.3 s at rate 1 and half as long at each next one, an attack 2.8 s
-    rate = lambda seconds60: clamp(1 + math.log2(39.3 / (seconds60 * 1.6)), 1, 15)
-    attack = 15 if a <= .002 else clamp(1 + math.log2(2.83 / a), 1, 14)
-    return attack, rate(d), 15 if s >= 45 else clamp(s / 3, 0, 14), rate(r)
+def opl_key_scale(key, ks):
+    """What the chip adds to the rate, in quarters of a step, for the block and number that the library chooses for a key"""
+    number, block = 440 * 2 ** ((key - 69) / 12) * 2 ** 20 / 49716, 0
+    while number >= 1023.5:
+        number, block = number / 2, block + 1
+    code = 2 * block + (number >= 512)
+    return code if ks else code >> 2
 
 
-def opl_operator(mult, level, a, d, s, r, x, softer):
-    attack, decay, sustain, release = opl_rates(a, d, s, r)
+def opl_envelope(a, d, s, r, ks, key):
+    """A decay of 96 dB takes 39.3 s at rate 1 and half as long at each next one, an attack 2.8 s. The key scale comes on top of it:
+    where even the slowest rate is too fast because of it, do without. Returns the rates and the key scaling"""
+    seconds = [d * 1.6, r * 1.6]
+    rate = lambda full, wanted: 1 + math.log2(full / wanted) - opl_key_scale(key, ks) / 4
+    if ks and min(rate(39.3, x) for x in seconds) < .5:
+        return opl_envelope(a, d, s, r, 0, key)
+    attack = 15 if a <= .002 else clamp(rate(2.83, a), 1, 14)
+    decay, release = (clamp(rate(39.3, x), 1, 15) for x in seconds)
+    return attack, decay, 15 if s >= 45 else clamp(s / 3, 0, 14), release, ks
+
+
+def opl_operator(mult, level, a, d, s, r, x, softer, key):
+    attack, decay, sustain, release, ks = opl_envelope(a, d, s, r, x["ks"], key)
     number = 0 if mult == .5 else mult
-    return struct.pack("5B", x["trem"] << 7 | x["vib"] << 6 | 1 << 5 | x["ks"] << 4 | number,
+    return struct.pack("5B", x["trem"] << 7 | x["vib"] << 6 | 1 << 5 | ks << 4 | number,
                        (2 if softer else 0) << 6 | clamp(level / .75, 0, 63), attack << 4 | decay, sustain << 4 | release, 0)
 
 
 def opl_instrument(p, measured, drum):
     x = p["stacks"]
     trim, on, off = measured
+    key = p["note"] if drum else 60 + p["note"]
     voices = []
     for st in x:
         level = st["l"] + trim
         modulator = st["i"] + level if st["am"] else index_level(st["i"])
-        voices.append(opl_operator(st["c"], level, st["a"], st["d"], st["s"], st["r"], st, False)
-                      + opl_operator(st["m"], modulator, st["ma"], st["md"], st["ms"], st["mr"], st, st["vel"] and not st["am"] and st["ks"]))
+        voices.append(opl_operator(st["c"], level, st["a"], st["d"], st["s"], st["r"], st, False, key)
+                      + opl_operator(st["m"], modulator, st["ma"], st["md"], st["ms"], st["mr"], st, st["vel"] and not st["am"] and st["ks"], key))
     two = len(x) == 2
     if not two:
         voices.append(bytes(10))
@@ -329,12 +344,20 @@ def opl_instrument(p, measured, drum):
                                    p["note"] if drum else 0, 3 if two else 0, fb[0], fb[1]) + voices[0] + voices[1] + struct.pack(">HH", on, off)
 
 
-def opn_operator(mult, level, a, d, s, r, x, detune):
+def opn_key_scale(key, ks):
+    """What the chip adds to the rate, in quarters of a doubling"""
+    number, block = 2 ** (key / 12) * 321.88557, 0
+    while number >= 1023.75:
+        number, block = number / 2, block + 1
+    return (block << 2 | (number >= 896)) >> (3 - ks)
+
+
+def opn_operator(mult, level, a, d, s, r, x, detune, key):
     # 96 dB take 57.7 ms at the rate 48 of 0 to 63, and twice as long 4 below. An attack takes about an eighth of it
-    rate = lambda seconds60: clamp((48 - 4 * math.log2(seconds60 * 1.6 / .0577)) / 2, 1, 31)
+    rate = lambda seconds60: clamp((48 - 4 * math.log2(seconds60 * 1.6 / .0577) - opn_key_scale(key, x["ks"])) / 2, 1, 31)
     attack = 31 if a <= .002 else rate(a * 8 / 1.6)
     sustain = 15 if s >= 45 else clamp(s / 3, 0, 14)
-    release = clamp((rate(r) - 1) / 2, 1, 15)
+    release = clamp((48 - 4 * math.log2(r * 1.6 / .0577) - opn_key_scale(key, x["ks"]) - 2) / 4, 1, 15)
     number = 0 if mult == .5 else mult
     fades = s >= 45
     return bytes([detune << 4 | number, clamp(level / .75, 0, 127), x["ks"] << 6 | attack, x["trem"] << 7 | rate(d),
@@ -344,6 +367,7 @@ def opn_operator(mult, level, a, d, s, r, x, detune):
 def opn_instrument(p, measured, drum):
     x = list(p["stacks"])
     trim, on, off = measured
+    key = p["note"] if drum else 60 + p["note"]
     alone = len(x) == 1
     noisy = x[0]["fb"] >= 6
     if alone:
@@ -358,8 +382,8 @@ def opn_instrument(p, measured, drum):
             level = OFF  # without feedback it would be a tone
         modulator = level + st["i"] if am else index_level(st["i"])
         detune = (1 if n == 0 else 5) if alone or st["cent"] or x[0]["cent"] else 0
-        ops.append((opn_operator(st["m"], modulator, st["ma"], st["md"], st["ms"], st["mr"], st, 0),
-                    opn_operator(st["c"], level, st["a"], st["d"], st["s"], st["r"], st, detune)))
+        ops.append((opn_operator(st["m"], modulator, st["ma"], st["md"], st["ms"], st["mr"], st, 0, key),
+                    opn_operator(st["c"], level, st["a"], st["d"], st["s"], st["r"], st, detune, key)))
     lfo = (2 if any(st["trem"] for st in x) else 0) << 4 | (2 if any(st["vib"] for st in x) else 0)
     algorithm = 7 if am else 4
     fb = x[0]["fb"]

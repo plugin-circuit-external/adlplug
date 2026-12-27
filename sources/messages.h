@@ -70,6 +70,7 @@ enum class User_Message {
     ClearBanks,  // deletes all the managed banks
     LoadGlobalParameters,  // edits global parameters
     LoadInstrument,  // edits an instrument
+    EditPart,  // edits the instrument that a part plays
     CreateInstrument,  // creates an instrument
     DeleteInstrument,  // deletes an instrument
     DeleteBank,  // deletes a bank
@@ -134,6 +135,18 @@ struct LoadInstrument {
     Instrument instrument;
     bool need_measurement = false;
     bool notify_back = false;
+};
+
+// An edit counts only if the part still plays what the editor has seen: the
+// program may have been changed by MIDI, or the banks by the host.
+struct EditPart {
+    static constexpr User_Message tag = User_Message::EditPart;
+    unsigned part = 0;
+    Bank_Id bank;
+    uint8_t program = 0;
+    uint32_t generation = 0;
+    uint32_t edit = 0;  // counted by the editor
+    Instrument instrument;
 };
 
 struct CreateInstrument {

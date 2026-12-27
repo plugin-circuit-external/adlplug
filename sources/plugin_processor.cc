@@ -498,6 +498,19 @@ void AdlplugAudioProcessor::process_messages()
     finish_handling_messages();
 }
 
+// Whether an instrument is the one that the parameters describe: they have no
+// durations, and not every flag
+static bool equal_parameters(const Instrument &parameters, Instrument ins)
+{
+    ins.version = parameters.version;
+#if defined(ADLPLUG_OPL3)
+    ins.inst_flags &= ADLMIDI_Ins_4op|ADLMIDI_Ins_Pseudo4op|ADLMIDI_Ins_IsBlank;
+#elif defined(ADLPLUG_OPN2)
+    ins.inst_flags &= OPNMIDI_Ins_IsBlank;
+#endif
+    return parameters.equal_instrument_except_delays(ins);
+}
+
 void AdlplugAudioProcessor::process_parameter_changes()
 {
     Player &pl = *player_;
@@ -528,16 +541,8 @@ void AdlplugAudioProcessor::process_parameter_changes()
             // instrument is the same then, and keeps its measured durations
             // and whatever has no parameter.
             Instrument current;
-            if (bm.find_program(sel.bank, sel.program, current)) {
-                current.version = ins.version;
-#if defined(ADLPLUG_OPL3)
-                current.inst_flags &= ADLMIDI_Ins_4op|ADLMIDI_Ins_Pseudo4op|ADLMIDI_Ins_IsBlank;
-#elif defined(ADLPLUG_OPN2)
-                current.inst_flags &= OPNMIDI_Ins_IsBlank;
-#endif
-                if (ins.equal_instrument_except_delays(current))
-                    continue;
-            }
+            if (bm.find_program(sel.bank, sel.program, current) && equal_parameters(ins, current))
+                continue;
             bm.load_program(
                 sel.bank, sel.program, ins,
                 Bank_Manager::LP_Notify|Bank_Manager::LP_NeedMeasurement|Bank_Manager::LP_KeepName);
@@ -786,6 +791,9 @@ void AdlplugAudioProcessor::handle_message(const Buffered_Message &msg)
         }
         break;
     }
+    case (unsigned)User_Message::EditPart:
+        edit_part(*(const Messages::User::EditPart *)data);
+        break;
     case (unsigned)User_Message::CreateInstrument: {
         auto &body = *(const Messages::User::CreateInstrument *)data;
         unsigned flags = Bank_Manager::LP_NoReplaceExisting |
@@ -879,12 +887,57 @@ void AdlplugAudioProcessor::set_instrument_parameters_notifying_host(unsigned pa
     Instrument ins;
     Bank_Manager &bm = *bank_manager_;
     const Selection sel = selection_[part_number];
-
-    if (!bm.find_program(sel.bank, sel.program, ins))
-        return;
-
+    Part_Version &version = part_version_[part_number];
+    const Selection old_sel = version.selection;
     Parameter_Block &pb = *parameter_block_;
-    pb.part[part_number].set_instrument(ins);
+
+    const bool found = bm.find_program(sel.bank, sel.program, ins);
+    const bool replaced = sel.bank != old_sel.bank || sel.program != old_sel.program ||
+        (found && !equal_parameters(pb.part[part_number].instrument(), ins));
+
+    ++version.writes;
+    if (replaced) {
+        version.selection = sel;
+        ++version.generation;
+    }
+    if (found)
+        pb.part[part_number].set_instrument(ins);
+    ++version.writes;
+}
+
+void AdlplugAudioProcessor::edit_part(const Messages::User::EditPart &body)
+{
+    Part_Version &version = part_version_[body.part];
+    const Selection sel = selection_[body.part];
+    Parameter_Block &pb = *parameter_block_;
+
+    ++version.writes;
+    if (body.generation == version.generation.load() && body.bank == sel.bank && body.program == sel.program) {
+        // The levels are parameters of the host and come as such
+        Instrument ins = body.instrument;
+        const Instrument current = pb.part[body.part].instrument();
+        for (unsigned op = 0; op < 4; ++op)
+            ins.level(op, current.level(op));
+        pb.part[body.part].set_instrument(ins);
+    }
+    version.edit = body.edit;
+    ++version.writes;
+}
+
+bool AdlplugAudioProcessor::read_part(unsigned part_number, Part_Snapshot &snapshot) const
+{
+    const Part_Version &version = part_version_[part_number];
+    const uint32_t writes = version.writes.load();
+    if (writes & 1)
+        return false;
+
+    const Selection sel = version.selection;
+    snapshot.bank = sel.bank;
+    snapshot.program = sel.program;
+    snapshot.generation = version.generation.load();
+    snapshot.edit = version.edit.load();
+    snapshot.instrument = parameter_block_->part[part_number].instrument();
+    return version.writes.load() == writes;
 }
 
 void AdlplugAudioProcessor::send_program_change_from_selection(unsigned part)

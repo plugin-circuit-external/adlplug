@@ -3,8 +3,8 @@
 
     The original's editor and processor already talk through queues of messages (sources/messages.h). Their contents travel as they
     are: both halves are built from the same source for the same kind of machine. The module checks what arrives
-    (Messages::check_user_message). Beside the queues the editor writes the instrument parameters of a part, which are not known to
-    the host, and reads the meters and the active notes from the processor.
+    (Messages::check_user_message). Beside the queues the editor reads the instrument parameters of a part, which are not known to
+    the host (it changes them with User_Message::EditPart), and reads the meters and the active notes from the processor.
 */
 
 #pragma once
@@ -24,7 +24,6 @@ enum : uint8_t
 {
     kUserMessage = juce::webclap::protocol::firstPluginType, // to the module: u32 tag, the message
     kPoll,       // to the module: nothing, only that it answers. Without sound nobody else makes it do so
-    kEditPart,   // to the module: PartFrame, after the user has changed a part's instrument parameters
     kFxMessage,  // to the page: u32 tag, the message
     kPart,       // to the page: PartFrame, a part's instrument parameters have changed
     kStatus,     // to the page: Status
@@ -34,8 +33,11 @@ enum : uint8_t
 
 struct PartFrame
 {
-    uint32_t edits = 0; // the number of the editor's last change to this part that is in here
+    uint32_t edits = 0;      // the number of the editor's last change to this part that is in here
+    uint32_t generation = 0; // changes when the module replaces the instrument: by MIDI, a state, a loaded bank
     uint32_t part = 0;
+    Bank_Id bank;            // the program that this instrument is
+    uint8_t program = 0;
     Instrument instrument;
 };
 

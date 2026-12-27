@@ -32,7 +32,6 @@ struct Page final : wclap_juce::PageExtension
         switch (type)
         {
             case kUserMessage: receiveMessage (plugin, static_cast<const uint8_t*> (payload), size); break;
-            case kEditPart: receivePart (plugin, payload, size); break;
             case kFile: files.receive (payload, size); break;
 
             case kPoll:
@@ -69,10 +68,14 @@ struct Page final : wclap_juce::PageExtension
 
         for (unsigned part = 0; part < 16; ++part)
         {
-            PartFrame frame { edits[part], part, plugin.parameter_block().part[part].instrument() };
-            if (known[part] && equalExceptLevels (frame.instrument, shown[part]))
+            AdlplugAudioProcessor::Part_Snapshot now;
+            if (! plugin.read_part (part, now))
+                continue; // the next time
+            const PartFrame frame { now.edit, now.generation, part, now.bank, now.program, now.instrument };
+            if (known[part] && frame.edits == shown[part].edits && frame.generation == shown[part].generation
+                && equalExceptLevels (frame.instrument, shown[part].instrument))
                 continue;
-            shown[part] = frame.instrument;
+            shown[part] = frame;
             known[part] = true;
             send (kPart, &frame, sizeof (frame));
         }
@@ -111,11 +114,7 @@ private:
         while (const auto message = Messages::read (queue))
             Messages::finish_read (queue, message);
 
-        for (unsigned part = 0; part < 16; ++part)
-        {
-            known[part] = false;
-            edits[part] = 0;
-        }
+        std::fill (std::begin (known), std::end (known), false);
         hasSentStatus = false;
 
         // Notes that the page before it held when it went away
@@ -167,28 +166,11 @@ private:
         }
     }
 
-    void receivePart (AdlplugAudioProcessor& plugin, const void* payload, size_t size)
-    {
-        PartFrame frame;
-        if (size != sizeof (frame))
-            return;
-        std::memcpy (&frame, payload, sizeof (frame));
-        if (frame.part >= 16)
-            return;
-
-        auto& part = plugin.parameter_block().part[frame.part];
-        part.set_instrument (withLevelsOf (frame.instrument, part.instrument()));
-        edits[frame.part] = frame.edits;
-        known[frame.part] = false; // answered in any case: the page waits for the number of its last change
-        pageEditedState = true;
-    }
-
     wclap_juce::FileSync files { juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile (JucePlugin_Manufacturer) };
     Sender sender; // the same as long as the plugin lives
     bool justOpened = false, sendingFiles = false, hasSentStatus = false;
     bool known[16] {};
-    uint32_t edits[16] {};
-    Instrument shown[16];
+    PartFrame shown[16];
     Status status;
     uint32_t held[16][4] {};
 };

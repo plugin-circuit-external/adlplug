@@ -23,7 +23,7 @@ Editor_Connection::Editor_Connection (Sender s) : send (std::move (s))
     midi_db.init();
     processor = std::make_unique<AdlplugAudioProcessor>();
     for (unsigned part = 0; part < 16; ++part)
-        known[part] = processor->parameter_block().part[part].instrument();
+        known[part].instrument = processor->parameter_block().part[part].instrument();
 }
 
 Editor_Connection::~Editor_Connection()
@@ -76,12 +76,22 @@ void Editor_Connection::receivePart (const uint8_t* payload, size_t size)
     if (size != sizeof (frame))
         return;
     std::memcpy (&frame, payload, sizeof (frame));
-    if (frame.part >= 16 || frame.edits != edits[frame.part] || changed[frame.part])
+    if (frame.part >= 16)
+        return;
+
+    // Another program or bank: what the user has changed here belonged to the one before
+    auto& now = known[frame.part];
+    const auto isReplaced = frame.generation != now.generation;
+    if (! isReplaced && (frame.edits != now.edits || changed[frame.part]))
         return; // older than what the user has changed here
 
     auto& part = processor->parameter_block().part[frame.part];
     part.set_instrument (withLevelsOf (frame.instrument, part.instrument()));
-    known[frame.part] = part.instrument();
+    changed[frame.part] = false;
+    const auto edits = now.generation == 0 ? frame.edits : now.edits; // a new page goes on counting
+    now = frame;
+    now.edits = edits;
+    now.instrument = part.instrument();
 }
 
 void Editor_Connection::partChanged (unsigned part)
@@ -99,13 +109,18 @@ void Editor_Connection::tick (uint32_t milliseconds)
 
         lastEdit = milliseconds;
         const auto instrument = processor->parameter_block().part[part].instrument();
-        if (equalExceptLevels (instrument, known[part]))
+        if (equalExceptLevels (instrument, known[part].instrument))
             continue; // a level: that is a parameter of the host
 
-        known[part] = instrument;
-        const PartFrame frame { ++edits[part], part, instrument };
-        send (kEditPart, &frame, sizeof (frame));
-        lastMessage = milliseconds;
+        known[part].instrument = instrument;
+        Messages::User::EditPart edit;
+        edit.part = part;
+        edit.bank = known[part].bank;
+        edit.program = known[part].program;
+        edit.generation = known[part].generation;
+        edit.edit = ++known[part].edits;
+        edit.instrument = instrument;
+        post (User_Message::EditPart, &edit, sizeof (edit));
     }
 
     if (milliseconds - lastMessage < 1000 && milliseconds - lastPoll >= 50)

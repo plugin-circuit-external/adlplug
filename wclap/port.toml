@@ -153,6 +153,7 @@ notice = ["thirdparty/libOPNMIDI/src/chips/nuked/ym3438.c", "thirdparty/libOPNMI
 name = "YM2612 emulator of Gens and Game_Music_Emu"
 license = "LGPL-2.1-or-later"
 url = "https://bitbucket.org/mpyne/game-music-emu"
+copyright = ["Copyright (C) 2002 Stéphane Dallongeville", "Copyright (C) 2004-2006 Shay Green"]
 paths = ["thirdparty/libOPNMIDI/src/chips/gens"]
 notice = ["thirdparty/libOPNMIDI/src/chips/gens/Ym2612_Emu.cpp", "thirdparty/libOPNMIDI/LICENSE.LGPL-2.1.txt"]
 

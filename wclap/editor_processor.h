@@ -32,8 +32,7 @@ private:
 
     Sender send;
     std::list<std::vector<uint8_t>> incoming;
-    Instrument known[16]; // what the module has
-    uint32_t edits[16] {};
+    adlplug_sync::PartFrame known[16]; // what the module has, with the number of the last change here
     bool changed[16] {};
     uint32_t lastEdit = 0, lastMessage = 0, lastPoll = 0; // milliseconds
 };
