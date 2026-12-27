@@ -14,10 +14,13 @@
 #include "messages.h"
 #include "definitions.h"
 #include "plugin_processor.h"
+#if !defined(ADLPLUG_HEADLESS)
 #include "plugin_editor.h"
+#endif
 #include "worker.h"
 #include "resources.h"
 #include <cassert>
+#include <cmath>
 
 #if defined(ADLPLUG_OPL3)
 RESOURCE(Res, opl3_banks_pak);
@@ -37,12 +40,21 @@ AdlplugAudioProcessor::AdlplugAudioProcessor()
 
     for (AudioProcessorParameter *p : getParameters())
         p->addListener(this);
+
+    mq_from_ui_.reset(new Simple_Fifo(32 * 1024));
+    mq_to_ui_.reset(new Simple_Fifo(32 * 1024));
+    mq_to_worker_.reset(new Simple_Fifo(32 * 1024));
+    mq_from_worker_.reset(new Simple_Fifo(32 * 1024));
+    worker_.reset(new Worker(*this));
+
+    // There is always a player, also before the first `prepareToPlay` and after
+    // `releaseResources`: states are loaded and saved then, and edited in the UI.
+    midi_channel_mask_.set();
+    create_player(48000.0);
 }
 
 AdlplugAudioProcessor::~AdlplugAudioProcessor()
 {
-    if (Worker *worker = worker_.get())
-        worker->stop_worker();
 }
 
 //==============================================================================
@@ -99,20 +111,31 @@ void AdlplugAudioProcessor::changeProgramName(int index, const String &new_name)
 //==============================================================================
 void AdlplugAudioProcessor::prepareToPlay(double sample_rate, int block_size)
 {
-    Simple_Fifo *mq_to_ui = new Simple_Fifo(32 * 1024);
-    mq_to_ui_.reset(mq_to_ui);
-    mq_from_ui_.reset(new Simple_Fifo(32 * 1024));
-    mq_to_worker_.reset(new Simple_Fifo(32 * 1024));
-    mq_from_worker_.reset(new Simple_Fifo(32 * 1024));
+    if (sample_rate != player_sample_rate_) {
+        MemoryBlock state;
+        getStateInformation(state);
+        create_player(sample_rate);
+        setStateInformation(state.getData(), (int)state.getSize());
 
-    Worker *worker = worker_.get();
-    if (worker) {
-        worker->stop_worker();
-        worker_.reset();
+        Message_Header hdr{Fx_Message::NotifyReady, sizeof(Messages::Fx::NotifyReady)};
+        if (Buffered_Message msg = Messages::write(*mq_to_ui_, hdr))
+            Messages::finish_write(*mq_to_ui_, msg);
     }
-    worker = new Worker(*this);
-    worker_.reset(worker);
-    worker->start_worker();
+
+    for (unsigned i = 0; i < 2; ++i) {
+        dc_filter_[i].cutoff(5.0 / sample_rate);
+        vu_monitor_[i].release(0.5 * sample_rate);
+    }
+
+    const ScopedLock lock(player_lock());
+    silence();
+    ready_.store(1);
+}
+
+void AdlplugAudioProcessor::create_player(double sample_rate)
+{
+    const ScopedLock lock(player_lock());
+    const ScopedLock banks_lock(banks_lock_);
 
     Pak_File_Reader pak;
     if (!pak.init_with_data((const uint8_t *)banks_pak.data, (unsigned)banks_pak.size))
@@ -120,30 +143,22 @@ void AdlplugAudioProcessor::prepareToPlay(double sample_rate, int block_size)
     std::string default_wopl = pak.extract(0);
     assert(default_wopl.size() != 0);
 
+    bank_manager_.reset();
+
     Player *pl = new Player;
     player_.reset(pl);
-    pl->init(sample_rate);
+    pl->init((unsigned)std::lround(sample_rate));
     pl->reserve_banks(bank_reserve_size);
     pl->set_soft_pan_enabled(true);
+    player_sample_rate_ = sample_rate;
 
     Chip_Settings cs;
     cs.emulator = get_emulator_defaults().default_index;
     set_player_chip_settings(*pl, cs);
     mark_for_notification(Cb_ChipSettings);
 
-    for (unsigned i = 0; i < 2; ++i) {
-        Dc_Filter &dcf = dc_filter_[i];
-        dcf.cutoff(5.0 / sample_rate);
-        Vu_Monitor &vu = vu_monitor_[i];
-        vu.release(0.5 * sample_rate);
-    }
-
-    midi_channel_mask_.set();
-
-    for (unsigned i = 0; i < 16; ++i) {
-        midi_channel_note_count_[i] = 0;
-        midi_channel_note_active_[i].reset();
-    }
+    for (unsigned i = 0; i < 16; ++i)
+        clear_note_activity(i);
 
     Bank_Manager *bm = new Bank_Manager(
         *this, *pl, default_wopl.data(), default_wopl.size());
@@ -153,61 +168,152 @@ void AdlplugAudioProcessor::prepareToPlay(double sample_rate, int block_size)
     bm->mark_everything_for_notification();
 
     for (unsigned p = 0; p < 16; ++p) {
-        Selection &sel = selection_[p];
+        Selection sel;
         bool percussive = p == 9;
         sel.bank = Bank_Id(0, 0, percussive);
         sel.program = percussive ? 35 : 0;
+        selection_[p] = sel;
         mark_for_notification(Cb_Selection1 + p);
     }
 
     active_part_ = 0;
     mark_for_notification(Cb_ActivePart);
 
+    std::memset(bank_title_, 0, sizeof(bank_title_));
     std::strncpy(bank_title_, pak.name(0).c_str(), bank_title_size_max);
     mark_for_notification(Cb_BankTitle);
-
-    ready_.store(1);
-
-    setStateInformation(
-        last_state_information_.getData(), (unsigned)last_state_information_.getSize());
 
     Parameter_Block &pb = *parameter_block_;
     pb.set_chip_settings(get_player_chip_settings(*pl));
     pb.set_global_parameters(get_player_global_parameters(*pl));
     for (unsigned p = 0; p < 16; ++p)
         set_instrument_parameters_notifying_host(p);
-
-    Message_Header hdr{Fx_Message::NotifyReady, sizeof(Messages::Fx::NotifyReady)};
-    Buffered_Message msg = Messages::write(*mq_to_ui, hdr);
-    assert(msg);
-    Messages::finish_write(*mq_to_ui, msg);
 }
 
 void AdlplugAudioProcessor::releaseResources()
 {
-    if (Worker *worker = worker_.get()) {
-        worker->stop_worker();
-        worker_.reset();
-    }
-
-    getStateInformation(last_state_information_);
-
     ready_.store(0);
-
-    // avoid destroying the player while the UI is working on it
-    std::unique_lock<std::mutex> lock(player_lock_);
-
-    bank_manager_.reset();
-    player_.reset();
-    mq_from_ui_.reset();
-    mq_to_ui_.reset();
-    mq_from_worker_.reset();
-    mq_to_worker_.reset();
 }
 
-std::unique_lock<std::mutex> AdlplugAudioProcessor::acquire_player_nonrt()
+void AdlplugAudioProcessor::reset()
 {
-    return std::unique_lock<std::mutex>(player_lock_);
+    // Called by the audio thread. If the player is being changed, that is left
+    // to the next block.
+    const ScopedTryLock lock(player_lock());
+    if (lock.isLocked())
+        silence();
+    else
+        reset_pending_.store(true);
+}
+
+void AdlplugAudioProcessor::silence()
+{
+    reset_pending_.store(false);
+    player_->silence();
+
+    for (unsigned i = 0; i < 16; ++i) {
+        clear_note_activity(i);
+        midi_channel_sustain_[i] = false;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        dc_filter_[i].last_in_ = 0;
+        dc_filter_[i].last_out_ = 0;
+        vu_monitor_[i].mem_ = 0;
+        lv_current_[i] = 0;
+    }
+}
+
+void AdlplugAudioProcessor::clear_note_activity(unsigned channel)
+{
+    midi_channel_note_count_[channel] = 0;
+    for (std::atomic<uint32_t> &notes : midi_channel_note_active_[channel])
+        notes = 0;
+}
+
+//==============================================================================
+void AdlplugAudioProcessor::post_user_message(User_Message tag, const void *body, unsigned size)
+{
+    if (!Messages::check_user_message(tag, body, size))
+        return;
+
+    const uint8_t *data = (const uint8_t *)body;
+    const uint8_t *tag_data = (const uint8_t *)&tag;
+
+    std::vector<uint8_t> message(tag_data, tag_data + sizeof(tag));
+    message.insert(message.end(), data, data + size);
+    user_backlog_.push_back(std::move(message));
+    have_backlog_.store(true);
+
+    if (is_playback_ready())
+        move_user_backlog();
+    else
+        flush_changes_nonrt();
+}
+
+void AdlplugAudioProcessor::move_user_backlog()
+{
+    Simple_Fifo &queue = *mq_from_ui_;
+
+    while (!user_backlog_.empty()) {
+        const std::vector<uint8_t> &message = user_backlog_.front();
+        User_Message tag;
+        std::memcpy(&tag, message.data(), sizeof(tag));
+        const unsigned size = (unsigned)(message.size() - sizeof(tag));
+        Buffered_Message msg = Messages::write(queue, Message_Header(tag, size));
+        if (!msg)
+            return;  // full, the rest later
+        std::memcpy(msg.data, message.data() + sizeof(tag), size);
+        Messages::finish_write(queue, msg);
+        user_backlog_.pop_front();
+    }
+
+    have_backlog_.store(false);
+}
+
+bool AdlplugAudioProcessor::have_pending_changes() const
+{
+    if (have_backlog_.load() || mq_from_ui_->get_num_ready() > 0 || mq_from_worker_->get_num_ready() > 0)
+        return true;
+    for (unsigned bit = 0; bit < Cb_Count; ++bit) {
+        if (is_parameter_marked_as_changed(bit))
+            return true;
+    }
+    return false;
+}
+
+void AdlplugAudioProcessor::flush_changes_nonrt()
+{
+    const ScopedLock lock(player_lock());
+    do {
+        move_user_backlog();
+        process_changes();
+        process_notifications();
+    } while (have_backlog_.load());
+    worker_->handle_messages();
+}
+
+void AdlplugAudioProcessor::run_main_thread()
+{
+    const uint32_t now = Time::getMillisecondCounter();
+    const uint32_t block_count = block_count_.load();
+    if (block_count != last_block_count_) {
+        last_block_count_ = block_count;
+        last_block_time_ = now;
+    }
+
+    // While no audio runs, nobody else takes the messages, or tells the editor
+    // about the instruments, which goes in several steps
+    if (!is_playback_ready() || block_count == 0 || now - last_block_time_ > 200)
+        flush_changes_nonrt();
+    else if (have_backlog_.load())
+        move_user_backlog();
+
+    worker_->run();
+}
+
+bool AdlplugAudioProcessor::needs_main_thread() const
+{
+    return have_backlog_.load() || worker_->has_work();
 }
 
 unsigned AdlplugAudioProcessor::num_chips_nonrt() const
@@ -268,6 +374,8 @@ void AdlplugAudioProcessor::panic_nonrt()
 {
     Player *pl = player_.get();
     pl->panic();
+    for (unsigned i = 0; i < 16; ++i)
+        clear_note_activity(i);
 }
 
 void AdlplugAudioProcessor::reconfigure_chip_nonrt()
@@ -281,11 +389,6 @@ bool AdlplugAudioProcessor::isBusesLayoutSupported(const BusesLayout &layouts) c
     return layouts.getMainOutputChannelSet() == AudioChannelSet::stereo();
 }
 
-struct AdlplugAudioProcessor::Message_Handler_Context
-{
-    bool under_lock = false;
-};
-
 void AdlplugAudioProcessor::process(float *outputs[], unsigned nframes, Midi_Input_Source &midi)
 {
 #ifdef ADLplug_RT_CHECKER
@@ -296,22 +399,14 @@ void AdlplugAudioProcessor::process(float *outputs[], unsigned nframes, Midi_Inp
     float *left = outputs[0];
     float *right = outputs[1];
 
-    std::unique_lock<std::mutex> lock(player_lock_, std::try_to_lock);
-    process_messages(lock.owns_lock());
+    if (reset_pending_.load())
+        silence();
 
-    if (!lock.owns_lock()) {
-        // can't use the player while non-rt modifies it
-        std::fill_n(left, nframes, 0);
-        std::fill_n(right, nframes, 0);
-        return;
-    }
-
-    process_parameter_changes();
+    process_changes();
     process_notifications();
 
     const Parameter_Block &pb = *parameter_block_;
     ScopedNoDenormals no_denormals;
-    double sample_period = 1.0 / getSampleRate();
 
     int64_t time_before_generate = Time::getHighResolutionTicks();
     for (unsigned iframe = 0; iframe != nframes;) {
@@ -330,14 +425,20 @@ void AdlplugAudioProcessor::process(float *outputs[], unsigned nframes, Midi_Inp
         pl->generate(&left[iframe], &right[iframe], segment_nframes, 1);
         iframe += segment_nframes;
     }
+    // what is left of a block without frames
+    while (Midi_Input_Message msg = midi.get_next_event())
+        handle_midi(msg.data, msg.size);
     int64_t time_after_generate = Time::getHighResolutionTicks();
-    lock.unlock();
+    ++block_count_;
+
+    if (nframes == 0)
+        return;
 
     Dc_Filter &dclf = dc_filter_[0];
     Dc_Filter &dcrf = dc_filter_[1];
     Vu_Monitor &lvu = vu_monitor_[0];
     Vu_Monitor &rvu = vu_monitor_[1];
-    double lv_current[2];
+    double lv_current[2] {};
     double master_volume = *pb.p_mastervol;
     double output_gain = pl->output_gain() * master_volume;
 
@@ -347,8 +448,9 @@ void AdlplugAudioProcessor::process(float *outputs[], unsigned nframes, Midi_Inp
         // filter out the DC component
         left_sample = dclf.process(left_sample);
         right_sample = dcrf.process(right_sample);
-        left[i] = left_sample;
-        right[i] = right_sample;
+        // up to 100 chips at 10 times the volume: far more than anyone wants to hear
+        left[i] = (float)jlimit(-output_limit, output_limit, left_sample);
+        right[i] = (float)jlimit(-output_limit, output_limit, right_sample);
         lv_current[0] = lvu.process(left_sample);
         lv_current[1] = rvu.process(right_sample);
     }
@@ -356,35 +458,44 @@ void AdlplugAudioProcessor::process(float *outputs[], unsigned nframes, Midi_Inp
     lv_current_[0] = lv_current[0];
     lv_current_[1] = lv_current[1];
 
-    double generate_duration = Time::highResolutionTicksToSeconds(time_after_generate - time_before_generate);
-    double buffer_duration = nframes * sample_period;
-    cpu_load_ = generate_duration / buffer_duration;
+    // over more than one block, because the clock may be a coarse one
+    cpu_time_spent_ += Time::highResolutionTicksToSeconds(time_after_generate - time_before_generate);
+    cpu_time_available_ += nframes / player_sample_rate_;
+    if (cpu_time_available_ >= 0.25) {
+        cpu_load_ = cpu_time_spent_ / cpu_time_available_;
+        cpu_time_spent_ = 0;
+        cpu_time_available_ = 0;
+    }
 }
 
-void AdlplugAudioProcessor::process_messages(bool under_lock)
+void AdlplugAudioProcessor::process_changes()
 {
-    Message_Handler_Context ctx;
-    ctx.under_lock = under_lock;
+    // The main thread is reading the banks: the changes wait for the next block
+    const ScopedTryLock lock(banks_lock_);
+    if (!lock.isLocked())
+        return;
 
-    begin_handling_messages(ctx);
+    process_messages();
+    process_parameter_changes();
+}
 
+void AdlplugAudioProcessor::process_messages()
+{
     // handle events from GUI
     Simple_Fifo &mq_from_ui = *mq_from_ui_;
     while (Buffered_Message msg = Messages::read(mq_from_ui)) {
-        if (!handle_message(msg, ctx))
-            break;
+        handle_message(msg);
         Messages::finish_read(mq_from_ui, msg);
     }
 
     // handle events from worker
     Simple_Fifo &mq_from_worker = *mq_from_worker_;
     while (Buffered_Message msg = Messages::read(mq_from_worker)) {
-        if (!handle_message(msg, ctx))
-            break;
+        handle_message(msg);
         Messages::finish_read(mq_from_worker, msg);
     }
 
-    finish_handling_messages(ctx);
+    finish_handling_messages();
 }
 
 void AdlplugAudioProcessor::process_parameter_changes()
@@ -405,8 +516,6 @@ void AdlplugAudioProcessor::process_parameter_changes()
                 auto &body = *(Messages::Fx::RequestChipSettings *)msg.data;
                 body.cs = cs;
                 Messages::finish_write(queue, msg);
-                Worker &worker = *worker_;
-                worker.postSemaphore();
             }
         }
     }
@@ -414,7 +523,21 @@ void AdlplugAudioProcessor::process_parameter_changes()
     for (unsigned p = 0; p < 16; ++p) {
         if (unmark_parameter_as_changed(Cb_Instrument1 + p)) {
             Instrument ins = pb.part[p].instrument();
-            const Selection &sel = selection_[p];
+            const Selection sel = selection_[p];
+            // The parameters also change when another program is selected. The
+            // instrument is the same then, and keeps its measured durations
+            // and whatever has no parameter.
+            Instrument current;
+            if (bm.find_program(sel.bank, sel.program, current)) {
+                current.version = ins.version;
+#if defined(ADLPLUG_OPL3)
+                current.inst_flags &= ADLMIDI_Ins_4op|ADLMIDI_Ins_Pseudo4op|ADLMIDI_Ins_IsBlank;
+#elif defined(ADLPLUG_OPN2)
+                current.inst_flags &= OPNMIDI_Ins_IsBlank;
+#endif
+                if (ins.equal_instrument_except_delays(current))
+                    continue;
+            }
             bm.load_program(
                 sel.bank, sel.program, ins,
                 Bank_Manager::LP_Notify|Bank_Manager::LP_NeedMeasurement|Bank_Manager::LP_KeepName);
@@ -492,8 +615,9 @@ void AdlplugAudioProcessor::process_notifications()
             else {
                 auto &body = *(Messages::Fx::NotifySelection *)msg.data;
                 body.part = part;
-                body.bank = selection_[part].bank;
-                body.program = selection_[part].program;
+                const Selection sel = selection_[part];
+                body.bank = sel.bank;
+                body.program = sel.program;
                 Messages::finish_write(queue, msg);
             }
         }
@@ -515,17 +639,17 @@ bool AdlplugAudioProcessor::handle_midi(const uint8_t *data, unsigned len)
     case 0x90:
         if (len < 3) break;
         if (data[2] > 0) {
-            if (!midi_channel_note_active_[channel][data[1]]) {
+            if (!midi_channel_note_active(channel, data[1])) {
                 ++midi_channel_note_count_[channel];
-                midi_channel_note_active_[channel][data[1]] = true;
+                midi_channel_note_active_[channel][data[1] / 32] |= 1u << (data[1] % 32);
             }
             break;
         }
     case 0x80:
         if (len < 3) break;
-        if (midi_channel_note_active_[channel][data[1]]) {
+        if (midi_channel_note_active(channel, data[1])) {
             --midi_channel_note_count_[channel];
-            midi_channel_note_active_[channel][data[1]] = false;
+            midi_channel_note_active_[channel][data[1] / 32] &= ~(1u << (data[1] % 32));
         }
         break;
     case 0xb0:
@@ -537,9 +661,35 @@ bool AdlplugAudioProcessor::handle_midi(const uint8_t *data, unsigned len)
         case 32:
             midi_bank_lsb_[channel] = data[2];
             break;
-        case 120: case 123:
-            midi_channel_note_count_[channel] = 0;
-            midi_channel_note_active_[channel].reset();
+        case 64:
+            midi_channel_sustain_[channel] = data[2] >= 64;
+            break;
+        case 121:
+            midi_channel_sustain_[channel] = false;
+            break;
+        case 120: {
+            clear_note_activity(channel);
+            // The player lets the notes ring which a pedal holds: lift the pedals
+            const uint8_t status_cc = 0xb0 | channel;
+            const uint8_t sustain_off[3] = {status_cc, 64, 0};
+            const uint8_t sostenuto_off[3] = {status_cc, 66, 0};
+            pl->play_midi(sustain_off, 3);
+            pl->play_midi(sostenuto_off, 3);
+            pl->play_midi(data, len);
+            if (midi_channel_sustain_[channel]) {
+                const uint8_t sustain_on[3] = {status_cc, 64, 127};
+                pl->play_midi(sustain_on, 3);
+            }
+            // No note is held any more: also end the releases
+            bool any_note = false;
+            for (unsigned i = 0; i < 16 && !any_note; ++i)
+                any_note = midi_channel_note_count_[i] > 0;
+            if (!any_note)
+                pl->cut_releases();
+            break;
+        }
+        case 123:
+            clear_note_activity(channel);
             break;
         }
         break;
@@ -547,10 +697,12 @@ bool AdlplugAudioProcessor::handle_midi(const uint8_t *data, unsigned len)
         if (len < 2) break;
         bool is_drum = channel == 9;
         if (!is_drum) {
-            selection_[channel].program = data[1];
-            selection_[channel].bank.percussive = false;
-            selection_[channel].bank.msb = midi_bank_msb_[channel];
-            selection_[channel].bank.lsb = midi_bank_lsb_[channel];
+            Selection sel;
+            sel.program = data[1];
+            sel.bank.percussive = false;
+            sel.bank.msb = midi_bank_msb_[channel];
+            sel.bank.lsb = midi_bank_lsb_[channel];
+            selection_[channel] = sel;
         }
         else {
             //--- TODO percussion banks/XG banks?
@@ -567,7 +719,7 @@ bool AdlplugAudioProcessor::handle_midi(const uint8_t *data, unsigned len)
     return true;
 }
 
-bool AdlplugAudioProcessor::handle_message(const Buffered_Message &msg, Message_Handler_Context &ctx)
+void AdlplugAudioProcessor::handle_message(const Buffered_Message &msg)
 {
     Player &pl = *player_;
 
@@ -575,15 +727,15 @@ bool AdlplugAudioProcessor::handle_message(const Buffered_Message &msg, Message_
     unsigned tag = msg.header->tag;
     unsigned size = msg.header->size;
 
-    if (tag == (unsigned)User_Message::Midi)
-        return handle_midi(data, size);
-
-    if (!ctx.under_lock)
-        return false;
-
     Bank_Manager &bm = *bank_manager_;
 
     switch (tag) {
+    case (unsigned)User_Message::Midi:
+        handle_midi(data, size);
+        break;
+    case (unsigned)User_Message::Panic:
+        panic_nonrt();
+        break;
     case (unsigned)User_Message::RequestBankSlots:
         bm.mark_slots_for_notification();
         break;
@@ -628,7 +780,7 @@ bool AdlplugAudioProcessor::handle_message(const Buffered_Message &msg, Message_
             (body.need_measurement ? Bank_Manager::LP_NeedMeasurement : 0) |
             (body.notify_back ? Bank_Manager::LP_Notify : 0);
         if (bm.load_program(body.bank, body.program, body.instrument, flags)) {
-            const Selection &sel = selection_[body.part];
+            const Selection sel = selection_[body.part];
             if (body.bank == sel.bank && body.program == sel.program)
                 set_instrument_parameters_notifying_host(body.part);
         }
@@ -669,10 +821,11 @@ bool AdlplugAudioProcessor::handle_message(const Buffered_Message &msg, Message_
     }
     case (unsigned)User_Message::SelectProgram: {
         auto &body = *(const Messages::User::SelectProgram *)data;
-        Selection &sel = selection_[body.part];
+        Selection sel = selection_[body.part];
         if (sel.bank != body.bank || sel.program != body.program) {
             sel.bank = body.bank;
             sel.program = body.program;
+            selection_[body.part] = sel;
             send_program_change_from_selection(body.part);
             set_instrument_parameters_notifying_host(body.part);
         }
@@ -684,6 +837,9 @@ bool AdlplugAudioProcessor::handle_message(const Buffered_Message &msg, Message_
             break;
         active_part_ = body.part;
         mark_for_notification(Cb_ActivePart);
+        // The instrument may have been changed through another part, or by
+        // loading a bank
+        set_instrument_parameters_notifying_host(body.part);
         break;
     }
     case (unsigned)User_Message::SetBankTitle: {
@@ -710,11 +866,9 @@ bool AdlplugAudioProcessor::handle_message(const Buffered_Message &msg, Message_
     default:
         assert(false);
     }
-
-    return true;
 }
 
-void AdlplugAudioProcessor::finish_handling_messages(Message_Handler_Context &ctx)
+void AdlplugAudioProcessor::finish_handling_messages()
 {
     bank_manager_->send_notifications();
     bank_manager_->send_measurement_requests();
@@ -724,7 +878,7 @@ void AdlplugAudioProcessor::set_instrument_parameters_notifying_host(unsigned pa
 {
     Instrument ins;
     Bank_Manager &bm = *bank_manager_;
-    const Selection &sel = selection_[part_number];
+    const Selection sel = selection_[part_number];
 
     if (!bm.find_program(sel.bank, sel.program, ins))
         return;
@@ -745,6 +899,8 @@ void AdlplugAudioProcessor::send_program_change_from_selection(unsigned part)
     uint8_t msg[3];
     if (!is_drum) {
         // melodic bank change
+        midi_bank_msb_[part] = sel.bank.msb;
+        midi_bank_lsb_[part] = sel.bank.lsb;
         msg[0] = 0xb0 | part; msg[1] = 0; msg[2] = sel.bank.msb;
         pl.play_midi(msg, 3);
         msg[0] = 0xb0 | part; msg[1] = 32; msg[2] = sel.bank.lsb;
@@ -774,82 +930,108 @@ void AdlplugAudioProcessor::processBlock(AudioBuffer<float> &buffer,
 
 void AdlplugAudioProcessor::processBlockBypassed(AudioBuffer<float> &buffer, MidiBuffer &midi_messages)
 {
-    MidiBuffer::Iterator midi_iterator(midi_messages);
-    Midi_Input_Source midi_source(midi_iterator);
-
-    std::unique_lock<std::mutex> lock(player_lock_, std::try_to_lock);
-    process_messages(lock.owns_lock());
-    lock.unlock();
-
-    cpu_load_ = 0;
+    // The notes go on, so that none hangs afterwards
+    processBlock(buffer, midi_messages);
     AudioProcessor::processBlockBypassed(buffer, midi_messages);
 }
 
 //==============================================================================
 bool AdlplugAudioProcessor::hasEditor() const
 {
+#if defined(ADLPLUG_HEADLESS)
+    return false;
+#else
     return true;
+#endif
 }
 
 AudioProcessorEditor *AdlplugAudioProcessor::createEditor()
 {
+#if defined(ADLPLUG_HEADLESS)
+    return nullptr;
+#else
     return new AdlplugAudioProcessorEditor(*this, *parameter_block_);
+#endif
 }
 
 //==============================================================================
 void AdlplugAudioProcessor::getStateInformation(MemoryBlock &data)
 {
-    std::lock_guard<std::mutex> lock(player_lock_);
+    if (have_pending_changes())
+        flush_changes_nonrt();
+    worker_->handle_messages();
 
-    Player *pl = player_.get();
-    if (!pl)
-        return;
+    struct Saved_Instrument {
+        Bank_Id bank;
+        unsigned program = 0;
+        Instrument ins;
+    };
+    struct Saved_Bank {
+        Bank_Id id;
+        char name[33] {};
+    };
 
+    // Only copied under the lock, the text is made afterwards
+    std::vector<Saved_Bank> banks;
+    std::vector<Saved_Instrument> instruments;
+    Chip_Settings chip_settings;
+    Instrument_Global_Parameters global_parameters;
+    char bank_title[bank_title_size_max + 1];
     const Parameter_Block &pb = *parameter_block_;
-    const Bank_Manager &bm = *bank_manager_;
-    const Bank_Manager::Bank_Info *infos = bm.bank_infos();
+    {
+        const ScopedLock banks_lock(banks_lock_);
+        Player &pl = *player_;
+        const Bank_Manager::Bank_Info *infos = bank_manager_->bank_infos();
+
+        for (unsigned b_i = 0; b_i < bank_reserve_size; ++b_i) {
+            const Bank_Manager::Bank_Info &info = infos[b_i];
+            if (!info)
+                continue;
+            Saved_Bank bank;
+            bank.id = info.id;
+            memcpy(bank.name, info.bank_name, 32);
+            banks.push_back(bank);
+            for (unsigned p_i = 0; p_i < 128; ++p_i) {
+                if (!info.used.test(p_i))
+                    continue;
+                Saved_Instrument saved;
+                saved.bank = info.id;
+                saved.program = p_i;
+                pl.ensure_get_instrument(info.bank, p_i, saved.ins);
+                memcpy(saved.ins.name, info.ins_names + 32 * p_i, 32);
+                instruments.push_back(saved);
+            }
+        }
+
+        chip_settings = get_player_chip_settings(pl);
+        global_parameters = get_player_global_parameters(pl);
+        memcpy(bank_title, bank_title_, sizeof(bank_title));
+    }
 
     XmlElement root("ADLMIDI-state");
 
-    for (unsigned b_i = 0; b_i < bank_reserve_size; ++b_i) {
-        const Bank_Manager::Bank_Info &info = infos[b_i];
-        if (!info)
-            continue;
+    for (const Saved_Bank &bank : banks) {
         PropertySet bank_set;
-        char name[33];
-        name[32] = '\0';
-        memcpy(name, info.bank_name, 32);
-        bank_set.setValue("bank", (int)info.id.to_integer());
-        bank_set.setValue("name", name);
+        bank_set.setValue("bank", (int)bank.id.to_integer());
+        bank_set.setValue("name", String(CharPointer_UTF8(bank.name)));
         std::unique_ptr<XmlElement> elt(bank_set.createXml("bank"));
-        root.addChildElement(elt.get());
-        elt.release();
+        root.addChildElement(elt.release());
     }
 
-    for (unsigned b_i = 0; b_i < bank_reserve_size; ++b_i) {
-        const Bank_Manager::Bank_Info &info = infos[b_i];
-        if (!info)
-            continue;
-        Instrument ins;
-        for (unsigned p_i = 0; p_i < 128; ++p_i) {
-            if (!info.used.test(p_i))
-                continue;
-            pl->ensure_get_instrument(info.bank, p_i, ins);
-            PropertySet ins_set = ins.to_properties();
-            ins_set.setValue("bank", (int)info.id.to_integer());
-            ins_set.setValue("program", (int)p_i);
-            char name[33];
-            name[32] = '\0';
-            memcpy(name, info.ins_names + 32 * p_i, 32);
-            ins_set.setValue("name", name);
-            std::unique_ptr<XmlElement> elt(ins_set.createXml("instrument"));
-            root.addChildElement(elt.get());
-            elt.release();
-        }
+    for (const Saved_Instrument &saved : instruments) {
+        PropertySet ins_set = saved.ins.to_properties();
+        ins_set.setValue("bank", (int)saved.bank.to_integer());
+        ins_set.setValue("program", (int)saved.program);
+        char name[33];
+        name[32] = '\0';
+        memcpy(name, saved.ins.name, 32);
+        ins_set.setValue("name", String(CharPointer_UTF8(name)));
+        std::unique_ptr<XmlElement> elt(ins_set.createXml("instrument"));
+        root.addChildElement(elt.release());
     }
 
     for (unsigned p = 0; p < 16; ++p) {
-        const Selection &sel = selection_[p];
+        const Selection sel = selection_[p];
         PropertySet sel_set;
         sel_set.setValue("part", (int)p);
         sel_set.setValue("bank", (int)sel.bank.to_integer());
@@ -861,14 +1043,14 @@ void AdlplugAudioProcessor::getStateInformation(MemoryBlock &data)
 
     // chip settings
     {
-        std::unique_ptr<XmlElement> elt(get_player_chip_settings(*pl).to_properties().createXml("chip"));
+        std::unique_ptr<XmlElement> elt(chip_settings.to_properties().createXml("chip"));
         root.addChildElement(elt.get());
         elt.release();
     }
 
     // global parameters
     {
-        std::unique_ptr<XmlElement> elt(get_player_global_parameters(*pl).to_properties().createXml("global"));
+        std::unique_ptr<XmlElement> elt(global_parameters.to_properties().createXml("global"));
         root.addChildElement(elt.get());
         elt.release();
     }
@@ -876,7 +1058,7 @@ void AdlplugAudioProcessor::getStateInformation(MemoryBlock &data)
     // common parameters
     {
         PropertySet common_set;
-        common_set.setValue("bank_title", String(CharPointer_UTF8(bank_title_)));
+        common_set.setValue("bank_title", String(CharPointer_UTF8(bank_title)));
         common_set.setValue("part", (int)active_part_);
         common_set.setValue("master_volume", (double)*pb.p_mastervol);
         std::unique_ptr<XmlElement> elt(common_set.createXml("common"));
@@ -889,16 +1071,6 @@ void AdlplugAudioProcessor::getStateInformation(MemoryBlock &data)
 
 void AdlplugAudioProcessor::setStateInformation(const void *data, int size)
 {
-    std::lock_guard<std::mutex> lock(player_lock_);
-    Player &pl = *player_;
-    Parameter_Block &pb = *parameter_block_;
-    Bank_Manager &bm = *bank_manager_;
-
-    last_state_information_.replaceWith(data, size);
-
-    if (!is_playback_ready())
-        return;  // not ready yet, will load state information later
-
     std::unique_ptr<XmlElement> root(
         getXmlFromBinary(data, size));
     if (!root)
@@ -906,6 +1078,15 @@ void AdlplugAudioProcessor::setStateInformation(const void *data, int size)
 
     if (root->getTagName() != "ADLMIDI-state")
         return;
+
+    if (have_pending_changes())
+        flush_changes_nonrt();
+
+    const ScopedLock lock(player_lock());
+    const ScopedLock banks_lock(banks_lock_);
+    Player &pl = *player_;
+    Parameter_Block &pb = *parameter_block_;
+    Bank_Manager &bm = *bank_manager_;
 
     bm.clear_banks(false);
 
@@ -948,9 +1129,10 @@ void AdlplugAudioProcessor::setStateInformation(const void *data, int size)
         unsigned program = sel_set.getIntValue("program");
         if (part > 15 || bank.lsb > 127 || bank.msb > 127 || program > 127)
             continue;
-        Selection &sel = selection_[part];
+        Selection sel;
         sel.bank = bank;
         sel.program = program;
+        selection_[part] = sel;
     }
 
     // chip settings
@@ -992,7 +1174,8 @@ void AdlplugAudioProcessor::setStateInformation(const void *data, int size)
     pb.set_global_parameters(get_player_global_parameters(pl));
     for (unsigned p = 0; p < 16; ++p)
         set_instrument_parameters_notifying_host(p);
-    *pb.p_mastervol = common_set.getDoubleValue("master_volume", 1.0f);
+    double master_volume = common_set.getDoubleValue("master_volume", 1.0f);
+    *pb.p_mastervol = std::isfinite(master_volume) ? jlimit(0.0, 10.0, master_volume) : 1.0;
 }
 
 //==============================================================================

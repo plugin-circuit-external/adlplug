@@ -29,7 +29,7 @@ RESOURCE(Res, Serif_Regular)
 void Custom_Look_And_Feel::add_custom_tooltip(const String &key, Component *component, bool owned)
 {
     OptionalScopedPointer<Component> ptr(component, owned);
-    custom_tooltips_[key].component = ptr;
+    custom_tooltips_[key].component = std::move(ptr);
 }
 
 //==============================================================================
@@ -141,6 +141,17 @@ void Custom_Look_And_Feel::drawButtonBackground(Graphics &g, Button &button, con
 Font Custom_Look_And_Feel::getComboBoxFont(ComboBox &box)
 {
     return { jmin (15.0f, box.getHeight() * 0.85f) };
+}
+
+PopupMenu::Options Custom_Look_And_Feel::getOptionsForComboBoxPopupMenu(ComboBox &box, Label &label)
+{
+    // Without the selected item over the box: long menus stay in the window
+    return PopupMenu::Options()
+        .withTargetComponent(&box)
+        .withInitiallySelectedItem(box.getSelectedId())
+        .withMinimumWidth(box.getWidth())
+        .withMaximumNumColumns(1)
+        .withStandardItemHeight(label.getHeight());
 }
 
 Label *Custom_Look_And_Feel::createSliderTextBox(Slider &slider)

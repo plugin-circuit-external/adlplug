@@ -140,6 +140,12 @@ void Generic_Main_Component<T>::setup_generic_components()
 }
 
 template <class T>
+void Generic_Main_Component<T>::configuration_changed()
+{
+    last_key_layout_ = load_key_configuration(*self()->midi_kb, *conf_);
+}
+
+template <class T>
 void Generic_Main_Component<T>::request_state_from_processor()
 {
     Messages::User::RequestChipSettings msg_chip;
@@ -166,15 +172,21 @@ bool Generic_Main_Component<T>::is_percussion_channel(unsigned channel) const
     return channel == 9;
 }
 
+// A name in a bank: 32 bytes, UTF-8 or of an older program
+static String name_text(const char *name)
+{
+    return String::createStringFromData(name, (int)strnlen(name, 32));
+}
+
 template <class T>
 void Generic_Main_Component<T>::send_rename_bank(Bank_Id bank, const String &name)
 {
     Messages::User::RenameBank msg;
     msg.bank = bank;
     msg.notify_back = true;
-    const char *utf8 = name.toRawUTF8();
-    memset(msg.name, 0, 32);
-    memcpy(msg.name, utf8, strnlen(utf8, 32));
+    char utf8[32 + 1] {};
+    name.copyToUTF8(utf8, sizeof(utf8));  // whole characters
+    memcpy(msg.name, utf8, 32);
     write_to_processor(msg.tag, &msg, sizeof(msg));
 }
 
@@ -185,9 +197,9 @@ void Generic_Main_Component<T>::send_rename_program(Bank_Id bank, unsigned pgm, 
     msg.bank = bank;
     msg.program = pgm;
     msg.notify_back = true;
-    const char *utf8 = name.toRawUTF8();
-    memset(msg.name, 0, 32);
-    memcpy(msg.name, utf8, strnlen(utf8, 32));
+    char utf8[32 + 1] {};
+    name.copyToUTF8(utf8, sizeof(utf8));  // whole characters
+    memcpy(msg.name, utf8, 32);
     write_to_processor(msg.tag, &msg, sizeof(msg));
 }
 
@@ -418,9 +430,9 @@ void Generic_Main_Component<T>::update_instrument_choices()
 
         String bank_sid;
         if (e_bank.melodic_name[0] != '\0')
-            bank_sid = fmt::format("{:03d}:{:03d} {:.32s}", psid >> 7, psid & 127, e_bank.melodic_name);
+            bank_sid = String(fmt::format("{:03d}:{:03d} ", psid >> 7, psid & 127)) + name_text(e_bank.melodic_name);
         else if (e_bank.percussion_name[0] != '\0')
-            bank_sid = fmt::format("{:03d}:{:03d} {:.32s}", psid >> 7, psid & 127, e_bank.percussion_name);
+            bank_sid = String(fmt::format("{:03d}:{:03d} ", psid >> 7, psid & 127)) + name_text(e_bank.percussion_name);
         else
             bank_sid = fmt::format("{:03d}:{:03d} {:s}", psid >> 7, psid & 127, "<Untitled bank>");
 
@@ -435,7 +447,7 @@ void Generic_Main_Component<T>::update_instrument_choices()
 
             String ins_sid;
             if (ins.name[0] != '\0')
-                ins_sid = fmt::format("{:c}{:03d} {:.32s}", "MP"[i >= 128], i & 127, ins.name);
+                ins_sid = String(fmt::format("{:c}{:03d} ", "MP"[i >= 128], i & 127)) + name_text(ins.name);
             else {
                 const Midi_Program_Ex *ex = midi_db.find_ex(psid >> 7, psid & 127, i);
                 const char *name = ex ? ex->name : (i < 128) ?
@@ -532,10 +544,9 @@ void Generic_Main_Component<T>::handle_edit_program()
     Program_Name_Editor *editor = new Program_Name_Editor;
     dlgopts.content.set(editor, true);
 
-    char bank_name[33], ins_name[33];
-    sprintf(bank_name, "%.32s", percussive ? e_bank.percussion_name : e_bank.melodic_name);
-    sprintf(ins_name, "%.32s", ins.name);
-    editor->set_program(bank, program & 127, bank_name, ins_name);
+    editor->set_program(
+        bank, program & 127,
+        name_text(percussive ? e_bank.percussion_name : e_bank.melodic_name), name_text(ins.name));
 
     Component::SafePointer<Generic_Main_Component<T>> self(this);
     editor->on_ok = [self](const Program_Name_Editor::Result &result) {
@@ -563,9 +574,13 @@ void Generic_Main_Component<T>::handle_add_program()
     menu.addSeparator();
     menu.addItem(3, "Delete bank");
     menu.addItem(4, "Delete all banks");
-    int selection = menu.showMenu(PopupMenu::Options()
-                                  .withParentComponent(this));
+    show_menu(menu, *self()->btn_pgm_add,
+              [this](int selection) { handle_program_menu(selection); });
+}
 
+template <class T>
+void Generic_Main_Component<T>::handle_program_menu(int selection)
+{
     unsigned part = midichannel_;
     uint32_t program = midiprogram_[part];
     uint32_t psid = program >> 8;
@@ -604,43 +619,39 @@ void Generic_Main_Component<T>::handle_add_program()
         break;
     }
     case 2: {
-        bool confirm = AlertWindow::showOkCancelBox(
-            AlertWindow::QuestionIcon, "Delete program",
-            fmt::format("Confirm deletion of program {:c}{:03d}?",
-                        percussive ? 'P' : 'M', program & 127));
-        if (confirm) {
-            Messages::User::DeleteInstrument msg;
-            msg.bank = bank;
-            msg.program = program & 127;
-            msg.notify_back = true;
-            write_to_processor(msg.tag, &msg, sizeof(msg));
-        }
+        confirm("Delete program",
+                fmt::format("Confirm deletion of program {:c}{:03d}?",
+                            percussive ? 'P' : 'M', program & 127),
+                [this, bank, program]() {
+                    Messages::User::DeleteInstrument msg;
+                    msg.bank = bank;
+                    msg.program = program & 127;
+                    msg.notify_back = true;
+                    write_to_processor(msg.tag, &msg, sizeof(msg));
+                });
         break;
     }
     case 3: {
-        bool confirm = AlertWindow::showOkCancelBox(
-            AlertWindow::QuestionIcon, "Delete bank",
-            fmt::format("Confirm deletion of bank {:03d}:{:03d}?",
-                        bank.msb, bank.lsb));
-        if (confirm) {
-            Messages::User::DeleteBank msg;
-            msg.bank = bank;
-            msg.notify_back = true;
-            write_to_processor(msg.tag, &msg, sizeof(msg));
-            msg.bank.percussive = !bank.percussive;
-            write_to_processor(msg.tag, &msg, sizeof(msg));
-        }
+        confirm("Delete bank",
+                fmt::format("Confirm deletion of bank {:03d}:{:03d}?",
+                            (unsigned)bank.msb, (unsigned)bank.lsb),
+                [this, bank]() {
+                    Messages::User::DeleteBank msg;
+                    msg.bank = bank;
+                    msg.notify_back = true;
+                    write_to_processor(msg.tag, &msg, sizeof(msg));
+                    msg.bank.percussive = !bank.percussive;
+                    write_to_processor(msg.tag, &msg, sizeof(msg));
+                });
         break;
     }
     case 4: {
-        bool confirm = AlertWindow::showOkCancelBox(
-            AlertWindow::QuestionIcon, "Delete all banks",
-            fmt::format("Confirm deletion of all banks?"));
-        if (confirm) {
-            Messages::User::ClearBanks msg;
-            msg.notify_back = true;
-            write_to_processor(msg.tag, &msg, sizeof(msg));
-        }
+        confirm("Delete all banks", "Confirm deletion of all banks?",
+                [this]() {
+                    Messages::User::ClearBanks msg;
+                    msg.notify_back = true;
+                    write_to_processor(msg.tag, &msg, sizeof(msg));
+                });
         break;
     }
     }
@@ -727,38 +738,28 @@ void Generic_Main_Component<T>::build_emulator_menu(PopupMenu &menu)
     for (size_t i = 0; i < count; ++i) {
         const String &name = defaults.choices[i];
         if (!name.isEmpty())
-            menu.addItem(i + 1, name, true, false, defaults.images[i]);
+            menu.addItem(i + 1, name);
     }
 }
 
 template <class T>
-int Generic_Main_Component<T>::select_emulator_by_menu()
+void Generic_Main_Component<T>::select_emulator_by_menu()
 {
     PopupMenu menu;
     build_emulator_menu(menu);
-    unsigned emulator = chip_settings_.emulator;
-    int selection = menu.showMenu(PopupMenu::Options()
-                                  .withParentComponent(this)
-                                  .withItemThatMustBeVisible(emulator + 1));
-    return selection;
+    show_menu(menu, *self()->btn_emulator, [this](int selection) {
+        if ((unsigned)(selection - 1) != chip_settings_.emulator) {
+            AudioParameterChoice &p = *parameter_block_->p_emulator;
+            p.beginChangeGesture();
+            p = selection - 1;
+            p.endChangeGesture();
+        }
+    });
 }
 
 template <class T>
 void Generic_Main_Component<T>::handle_load_bank(Component *clicked)
 {
-#if defined(ADLPLUG_OPL3)
-    const char *bank_file_filter =
-        "*."  WOPx_BANK_SUFFIX;
-    const char *ins_file_filter =
-        "*." WOPx_INST_SUFFIX ";"
-        "*.sbi";
-#elif defined(ADLPLUG_OPN2)
-    const char *bank_file_filter =
-        "*."  WOPx_BANK_SUFFIX;
-    const char *ins_file_filter =
-        "*." WOPx_INST_SUFFIX;
-#endif
-
     PopupMenu menu;
     int menu_index = 1;
     menu.addItem(menu_index++, "Load bank file...");
@@ -776,38 +777,49 @@ void Generic_Main_Component<T>::handle_load_bank(Component *clicked)
         menu.addSubMenu("Load from collection", pak_submenu);
     }
 
-    int selection = menu.showAt(clicked);
+    show_menu(menu, *clicked,
+              [this, menu_index](int selection) { handle_load_menu(selection, menu_index); });
+}
+
+template <class T>
+void Generic_Main_Component<T>::handle_load_menu(int selection, int first_pak_item)
+{
     if (selection == 1) {
-        FileChooser chooser(TRANS("Load bank..."), bank_directory_, bank_file_filter, prefer_native_file_dialog);
-        if (chooser.browseForFileToOpen()) {
-            File file = chooser.getResult();
-            change_bank_directory(file.getParentDirectory());
-            int format = 0;
-            load_bank(file, format);
-        }
+        choose_file(TRANS("Load bank..."), bank_directory_, "*." WOPx_BANK_SUFFIX, false,
+                    [this](const File &file) {
+                        change_bank_directory(file.getParentDirectory());
+                        load_bank(file, 0);
+                    });
     }
     else if (selection == 2) {
         int program_selection = self()->cb_program->getSelectedId();
         if (program_selection == 0) {
-            AlertWindow::showMessageBox(
-                AlertWindow::WarningIcon, TRANS("Load instrument..."), TRANS("Please select a program first."));
+            show_warning(TRANS("Load instrument..."), TRANS("Please select a program first."));
             return;
         }
 
-        FileChooser chooser(TRANS("Load instrument..."), bank_directory_, ins_file_filter, prefer_native_file_dialog);
-        if (chooser.browseForFileToOpen()) {
-            File file = chooser.getResult();
-            change_bank_directory(file.getParentDirectory());
-            int format = 0;
 #if defined(ADLPLUG_OPL3)
-            if (file.hasFileExtension(".sbi"))
-                format = 1;
+        const char *ins_file_filter = "*." WOPx_INST_SUFFIX ";*.sbi";
+#elif defined(ADLPLUG_OPN2)
+        const char *ins_file_filter = "*." WOPx_INST_SUFFIX;
 #endif
-            load_single_instrument(program_selection - 1, file, format);
-        }
+        choose_file(TRANS("Load instrument..."), bank_directory_, ins_file_filter, false,
+                    [this, program_selection](const File &file) {
+                        change_bank_directory(file.getParentDirectory());
+                        int format = 0;
+#if defined(ADLPLUG_OPL3)
+                        if (file.hasFileExtension(".sbi"))
+                            format = 1;
+#endif
+                        load_single_instrument(program_selection - 1, file, format);
+                    });
     }
-    else if (selection >= menu_index) {
-        uint32_t index = selection - menu_index;
+    else if (selection >= first_pak_item) {
+        Pak_File_Reader pak;
+        if (!pak.init_with_data((const uint8_t *)banks_pak.data, banks_pak.size))
+            assert(false);
+
+        uint32_t index = selection - first_pak_item;
         const std::string &name = pak.name(index);
         std::string wopl = pak.extract(index);
         load_bank_mem((const uint8_t *)wopl.data(), wopl.size(), name, 0);
@@ -817,67 +829,104 @@ void Generic_Main_Component<T>::handle_load_bank(Component *clicked)
 template <class T>
 void Generic_Main_Component<T>::handle_save_bank(Component *clicked)
 {
-    const char *bank_file_filter = "*." WOPx_BANK_SUFFIX;
-    const char *bank_file_extension = "." WOPx_BANK_SUFFIX;
-    const char *ins_file_filter = "*." WOPx_INST_SUFFIX;
-    const char *ins_file_extension = "." WOPx_INST_SUFFIX;
-
     PopupMenu menu;
     int menu_index = 1;
     menu.addItem(menu_index++, "Save bank file...");
     menu.addItem(menu_index++, "Save instrument file...");
 
-    auto overwrite_confirm =
-        [this](const File &file) {
-            bool confirm = true;
-            if (file.exists()) {
-                String title = TRANS("File already exists");
-                String message = TRANS("There's already a file called: ")
-                    + file.getFullPathName() + "\n\n" +
-                    TRANS("Are you sure you want to overwrite it?");
-                confirm = AlertWindow::showOkCancelBox(
-                    AlertWindow::WarningIcon, title, message,
-                    TRANS("Overwrite"), TRANS("Cancel"), this);
-            }
-            return confirm;
-        };
+    show_menu(menu, *clicked,
+              [this](int selection) { handle_save_menu(selection); });
+}
 
-    int selection = menu.showAt(clicked);
+template <class T>
+void Generic_Main_Component<T>::handle_save_menu(int selection)
+{
     if (selection == 1) {
-        File initial_file = bank_directory_.getChildFile(
-            File::createLegalFileName(self()->edt_bank_name->getText()));
-        FileChooser chooser(TRANS("Save bank..."), initial_file, bank_file_filter, prefer_native_file_dialog);
-        if (!chooser.browseForFileToSave(false))
-            return;
-
-        File file = chooser.getResult();
-        file = file.withFileExtension(bank_file_extension);
-
-        if (overwrite_confirm(file)) {
-            change_bank_directory(file.getParentDirectory());
-            save_bank(file);
-        }
+        String name = File::createLegalFileName(self()->edt_bank_name->getText());
+        choose_file(TRANS("Save bank..."), file_in_directory(bank_directory_, name, "." WOPx_BANK_SUFFIX),
+                    "*." WOPx_BANK_SUFFIX, true,
+                    [this](const File &file) {
+                        change_bank_directory(file.getParentDirectory());
+                        save_bank(file);
+                    });
     }
     else if (selection == 2) {
         int program_selection = self()->cb_program->getSelectedId();
         if (program_selection == 0) {
-            AlertWindow::showMessageBox(
-                AlertWindow::WarningIcon, TRANS("Save instrument..."), TRANS("Please select a program first."));
+            show_warning(TRANS("Save instrument..."), TRANS("Please select a program first."));
             return;
         }
 
-        FileChooser chooser(TRANS("Save instrument..."), bank_directory_, ins_file_filter, prefer_native_file_dialog);
-        if (!chooser.browseForFileToSave(false))
-            return;
-
-        File file = chooser.getResult();
-        file = file.withFileExtension(ins_file_extension);
-
-        if (overwrite_confirm(file)) {
-            change_bank_directory(file.getParentDirectory());
-            save_single_instrument(program_selection - 1, file);
-        }
+        Instrument ins_empty;
+        const Instrument &ins = *find_instrument(program_selection - 1, &ins_empty);
+        String name = File::createLegalFileName(
+            name_text(ins.name));
+        choose_file(TRANS("Save instrument..."), file_in_directory(bank_directory_, name, "." WOPx_INST_SUFFIX),
+                    "*." WOPx_INST_SUFFIX, true,
+                    [this, program_selection](const File &file) {
+                        change_bank_directory(file.getParentDirectory());
+                        save_single_instrument(program_selection - 1, file);
+                    });
     }
+}
+
+template <class T>
+File Generic_Main_Component<T>::file_in_directory(const File &directory, const String &name, const char *extension)
+{
+    // `getChildFile` and `withFileExtension` misread names such as "~x" and "a.b"
+    String file_name = name.trim().isEmpty() ? String("Untitled") : name.trim();
+    if (!file_name.endsWithIgnoreCase(extension))
+        file_name += extension;
+    return File(directory.getFullPathName() + File::getSeparatorString() + file_name);
+}
+
+template <class T>
+void Generic_Main_Component<T>::show_menu(PopupMenu &menu, Component &target, std::function<void(int)> callback)
+{
+    Component::SafePointer<Component> alive(this);
+    menu.showMenuAsync(PopupMenu::Options()
+                       .withParentComponent(this)
+                       .withTargetComponent(&target),
+                       [alive, callback](int selection) {
+                           if (alive && selection != 0)
+                               callback(selection);
+                       });
+}
+
+template <class T>
+void Generic_Main_Component<T>::confirm(const String &title, const String &message, std::function<void()> callback)
+{
+    Component::SafePointer<Component> alive(this);
+    AlertWindow::showOkCancelBox(
+        AlertWindow::QuestionIcon, title, message, String(), String(), this,
+        ModalCallbackFunction::create([alive, callback](int result) {
+            if (alive && result != 0)
+                callback();
+        }));
+}
+
+template <class T>
+void Generic_Main_Component<T>::show_warning(const String &title, const String &message)
+{
+    AlertWindow::showMessageBoxAsync(AlertWindow::WarningIcon, title, message, String(), this);
+}
+
+template <class T>
+void Generic_Main_Component<T>::choose_file(
+    const String &title, const File &initial, const String &filter, bool save,
+    std::function<void(const File &)> callback)
+{
+    int flags = FileBrowserComponent::canSelectFiles;
+    flags |= save ? (FileBrowserComponent::saveMode|FileBrowserComponent::warnAboutOverwriting) :
+        FileBrowserComponent::openMode;
+    file_chooser_.reset(new FileChooser(title, initial, filter, prefer_native_file_dialog));
+
+    Component::SafePointer<Component> alive(this);
+    file_chooser_->launchAsync(flags, [alive, callback](const FileChooser &chooser) {
+        File file = chooser.getResult();
+        if (alive && file != File())
+            callback(file);
+    });
 }
 
 template <class T>
@@ -891,22 +940,19 @@ void Generic_Main_Component<T>::load_bank(const File &file, int format)
     constexpr uint64_t max_length = 8 * 1024 * 1024;
     const char *error_title = "Error loading bank";
 
-    if (stream->failedToOpen()) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The file could not be opened.");
+    if (!stream || stream->failedToOpen()) {
+        show_warning(error_title, "The file could not be opened.");
         return;
     }
 
     if ((length = stream->getTotalLength()) >= max_length) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The selected file is too large to be valid.");
+        show_warning(error_title, "The selected file is too large to be valid.");
         return;
     }
 
     filedata.reset(new uint8_t[length]);
     if (stream->read(filedata.get(), length) != length) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The input operation has failed.");
+        show_warning(error_title, "The input operation has failed.");
         return;
     }
 
@@ -924,22 +970,19 @@ void Generic_Main_Component<T>::load_single_instrument(uint32_t program, const F
     constexpr uint64_t max_length = 8 * 1024 * 1024;
     const char *error_title = "Error loading instrument";
 
-    if (stream->failedToOpen()) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The file could not be opened.");
+    if (!stream || stream->failedToOpen()) {
+        show_warning(error_title, "The file could not be opened.");
         return;
     }
 
     if ((length = stream->getTotalLength()) >= max_length) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The selected file is too large to be valid.");
+        show_warning(error_title, "The selected file is too large to be valid.");
         return;
     }
 
     filedata.reset(new uint8_t[length]);
     if (stream->read(filedata.get(), length) != length) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The input operation has failed.");
+        show_warning(error_title, "The input operation has failed.");
         return;
     }
 
@@ -958,12 +1001,15 @@ void Generic_Main_Component<T>::load_bank_mem(const uint8_t *mem, size_t length,
     default: {
         WOPx::BankFile_Ptr wopl(WOPx::LoadBankFromMem((void *)mem, length, nullptr));
         if (!wopl) {
-            AlertWindow::showMessageBox(
-                AlertWindow::WarningIcon, error_title, "The input file is not in " WOPx_BANK_FORMAT " format.");
+            show_warning(error_title, "The input file is not in " WOPx_BANK_FORMAT " format.");
             return;
         }
         Midi_Bank::from_wopl(*wopl, banks, igp);
         need_measurement = false;
+        if (banks.size() > bank_reserve_size)
+            show_warning(error_title, fmt::format(
+                "The file has {:d} banks, only the first {:d} are loaded.",
+                (unsigned)banks.size(), bank_reserve_size));
 #if defined(ADLPLUG_OPN2)
         Parameter_Block &pb = *parameter_block_;
         *pb.p_chiptype = wopl->chip_type;
@@ -974,7 +1020,9 @@ void Generic_Main_Component<T>::load_bank_mem(const uint8_t *mem, size_t length,
 
     {
         Messages::User::SetBankTitle msg;
-        std::strncpy(msg.title, bank_name.toRawUTF8(), 64);
+        char title[64 + 1] {};
+        bank_name.copyToUTF8(title, sizeof(title));  // whole characters
+        std::memcpy(msg.title, title, 64);
         write_to_processor(msg.tag, &msg, sizeof(msg));
     }
 
@@ -1031,8 +1079,7 @@ void Generic_Main_Component<T>::load_single_instrument_mem(uint32_t program, con
     default: {
         WOPx::InstrumentFile wopi = {};
         if (WOPx::LoadInstFromMem(&wopi, (void *)mem, length) != 0) {
-            AlertWindow::showMessageBox(
-                AlertWindow::WarningIcon, error_title, "The input file is not in " WOPx_INST_FORMAT " format.");
+            show_warning(error_title, "The input file is not in " WOPx_INST_FORMAT " format.");
             return;
         }
         ins = Instrument::from_wopl(wopi.inst);
@@ -1042,8 +1089,7 @@ void Generic_Main_Component<T>::load_single_instrument_mem(uint32_t program, con
     case 1:
         ins = Instrument::from_sbi(mem, length);
         if (ins.blank()) {
-            AlertWindow::showMessageBox(
-                AlertWindow::WarningIcon, error_title, "The input file is not in SBI format.");
+            show_warning(error_title, "The input file is not in SBI format.");
             return;
         }
         break;
@@ -1135,21 +1181,19 @@ void Generic_Main_Component<T>::save_bank(const File &file)
     wopl.banks_percussive = drum_array.data();
 
     size_t filesize = WOPx::CalculateBankFileSize(&wopl, wopl.version);
-    std::unique_ptr<uint8_t> filedata(new uint8_t[filesize]);
+    std::unique_ptr<uint8_t[]> filedata(new uint8_t[filesize]);
 
     const char *error_title = "Error saving bank";
 
     if (WOPx::SaveBankToMem(&wopl, filedata.get(), filesize, wopl.version, 0) != 0) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The bank could not be converted to " WOPx_BANK_FORMAT ".");
+        show_warning(error_title, "The bank could not be converted to " WOPx_BANK_FORMAT ".");
         return;
     }
 
     std::unique_ptr<FileOutputStream> stream(file.createOutputStream());
 
-    if (stream->failedToOpen()) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The file could not be opened.");
+    if (!stream || stream->failedToOpen()) {
+        show_warning(error_title, "The file could not be opened.");
         return;
     }
 
@@ -1159,8 +1203,7 @@ void Generic_Main_Component<T>::save_bank(const File &file)
     stream->flush();
 
     if (!stream->getStatus()) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The output operation has failed.");
+        show_warning(error_title, "The output operation has failed.");
         return;
     }
 }
@@ -1185,21 +1228,19 @@ void Generic_Main_Component<T>::save_single_instrument(uint32_t program, const F
     opli.inst = ins.to_wopl();
 
     size_t filesize = WOPx::CalculateInstFileSize(&opli, opli.version);
-    std::unique_ptr<uint8_t> filedata(new uint8_t[filesize]);
+    std::unique_ptr<uint8_t[]> filedata(new uint8_t[filesize]);
 
     const char *error_title = "Error saving instrument";
 
     if (WOPx::SaveInstToMem(&opli, filedata.get(), filesize, opli.version) != 0) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The bank could not be converted to " WOPx_INST_FORMAT ".");
+        show_warning(error_title, "The bank could not be converted to " WOPx_INST_FORMAT ".");
         return;
     }
 
     std::unique_ptr<FileOutputStream> stream(file.createOutputStream());
 
-    if (stream->failedToOpen()) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The file could not be opened.");
+    if (!stream || stream->failedToOpen()) {
+        show_warning(error_title, "The file could not be opened.");
         return;
     }
 
@@ -1209,8 +1250,7 @@ void Generic_Main_Component<T>::save_single_instrument(uint32_t program, const F
     stream->flush();
 
     if (!stream->getStatus()) {
-        AlertWindow::showMessageBox(
-            AlertWindow::WarningIcon, error_title, "The output operation has failed.");
+        show_warning(error_title, "The output operation has failed.");
         return;
     }
 }
@@ -1218,14 +1258,13 @@ void Generic_Main_Component<T>::save_single_instrument(uint32_t program, const F
 template <class T>
 void Generic_Main_Component<T>::handle_change_keymap()
 {
-    MidiKeyboardComponent &kb = *self()->midi_kb;
     PopupMenu menu;
     build_key_layout_menu(menu, last_key_layout_);
-    int selection = menu.showMenu(PopupMenu::Options()
-                                  .withParentComponent(this));
-    if (selection != 0)
+    show_menu(menu, *self()->btn_keymap, [this](int selection) {
+        MidiKeyboardComponent &kb = *self()->midi_kb;
         last_key_layout_ = set_key_layout(kb, (Key_Layout)(selection - 1), *conf_);
-    kb.grabKeyboardFocus();
+        kb.grabKeyboardFocus();
+    });
 }
 
 template <class T>
@@ -1424,28 +1463,10 @@ inline void Generic_Main_Component<T>::get_master_volume_limits(
 }
 
 template <class T>
-bool Generic_Main_Component<T>::write_to_processor(
+void Generic_Main_Component<T>::write_to_processor(
     User_Message tag, const void *msgbody, unsigned msgsize)
 {
-    AdlplugAudioProcessor &proc = *proc_;
-
-    Message_Header hdr(tag, msgsize);
-
-    Buffered_Message msg;
-    while (!msg) {
-        std::shared_ptr<Simple_Fifo> queue = proc.message_queue_for_ui();
-        if (!queue)
-            return false;
-        msg = Messages::write(*queue, hdr);
-        if (!msg)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        else {
-            std::memcpy(msg.data, msgbody, msgsize);
-            Messages::finish_write(*queue, msg);
-        }
-    }
-
-    return true;
+    proc_->post_user_message(tag, msgbody, msgsize);
 }
 
 template <class T>

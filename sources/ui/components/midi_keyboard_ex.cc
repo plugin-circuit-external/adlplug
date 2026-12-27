@@ -32,6 +32,13 @@ void Midi_Keyboard_Ex::designate_note(int note)
     repaint();
 }
 
+void Midi_Keyboard_Ex::colourChanged()
+{
+    // not for the colour of a highlighted note, or it would repaint forever
+    if (!drawing_highlight_)
+        MidiKeyboardComponent::colourChanged();
+}
+
 static constexpr int gray_min = 0xa0;
 static constexpr int gray_max = 0xa0;
 
@@ -40,6 +47,7 @@ void Midi_Keyboard_Ex::drawWhiteNote(int note, Graphics &g, Rectangle<float> are
     jassert(note >= 0 && note < 128);
 
     uint8_t hl = highlight_value_[note];
+    const ScopedValueSetter<bool> drawing_highlight(drawing_highlight_, true);
 
     Colour orig_colour;
     if (hl > 0) {
@@ -67,6 +75,7 @@ void Midi_Keyboard_Ex::drawBlackNote(int note, Graphics &g, Rectangle<float> are
     jassert(note >= 0 && note < 128);
 
     uint8_t hl = highlight_value_[note];
+    const ScopedValueSetter<bool> drawing_highlight(drawing_highlight_, true);
 
     Colour orig_colour;
     if (hl > 0) {

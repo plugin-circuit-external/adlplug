@@ -77,7 +77,7 @@ void Vu_Meter::paint(Graphics &g)
         for (int i = 0; i < w; ++i) {
             double r = i / (double)w;
             double hue = hue_start + r * hue_range;
-            colormap[i] = Colour::fromHSV(hue, 0.75, 0.75, 0xff);
+            colormap[i] = Colour::fromHSV((float)hue, 0.75f, 0.75f, 1.0f);
         }
     }
 

@@ -30,10 +30,9 @@
 #endif
 
 //Measurer is always needs for emulator
-#include "chips/opn_chip_base.h"
-#include "chips/mame_opn2.h"
+#include <chips/gens_opn2.h>
 
-typedef OPN::MameOPN2 DefaultOPN2;
+typedef GensOPN2 DefaultOPN2;
 
 template <class T>
 class AudioHistory
@@ -105,7 +104,7 @@ static const unsigned g_outputRate = 53267;
 struct TinySynth
 {
     //! Context of the chip emulator
-    OPN::OPNChipBase *m_chip;
+    OPNChipBase *m_chip;
     //! Count of playing notes
     unsigned m_notesNum;
     //! MIDI note to play
@@ -209,40 +208,36 @@ struct TinySynth
 
 namespace Measurer {
 
-void ComputeDurations(const Instrument &in, DurationInfo &result)
+// The measurement can stop after every period and go on later: there is no
+// thread for it, and it may take seconds.
+struct Measurement::State
 {
-    DefaultOPN2 chip;
-    AudioHistory<double> audioHistory;
+    enum Phase { Phase_On, Phase_Replay, Phase_Off, Phase_Finished };
 
-    const unsigned interval             = 150;
-    const unsigned samples_per_interval = g_outputRate / interval;
-
-    const double historyLength = 0.1;  // maximum duration to memorize (seconds)
-    audioHistory.reset(std::ceil(historyLength * g_outputRate));
-
-    std::unique_ptr<double[]> window;
-    window.reset(new double[audioHistory.capacity()]);
-    unsigned winsize = 0;
-
-    TinySynth synth;
-    synth.m_chip = &chip;
-    synth.resetChip();
-    synth.setInstrument(in);
-    synth.noteOn();
+    static constexpr unsigned interval             = 150;
+    static constexpr unsigned samples_per_interval = g_outputRate / interval;
+    static constexpr double   historyLength        = 0.1;  // maximum duration to memorize (seconds)
 
     /* For capturing */
-    const unsigned max_silent = 6;
-    const unsigned max_on  = 40;
-    const unsigned max_off = 60;
+    static constexpr unsigned max_silent = 6;
+    static constexpr unsigned max_on  = 40;
+    static constexpr unsigned max_off = 60;
 
-    unsigned max_period_on = max_on * interval;
-    unsigned max_period_off = max_off * interval;
+    static constexpr unsigned max_period_on = max_on * interval;
+    static constexpr unsigned max_period_off = max_off * interval;
 
-    const double min_coefficient_on = 0.008;
-    const double min_coefficient_off = 0.1;
+    static constexpr double min_coefficient_on = 0.008;
+    static constexpr double min_coefficient_off = 0.1;
 
-    unsigned windows_passed_on = 0;
-    unsigned windows_passed_off = 0;
+    Instrument in;
+    DefaultOPN2 chip;
+    TinySynth synth;
+    AudioHistory<double> audioHistory;
+    std::unique_ptr<double[]> window;
+    unsigned winsize = 0;
+
+    Phase phase = Phase_On;
+    unsigned period = 0;
 
     /* For Analyze the results */
     double begin_amplitude        = 0;
@@ -252,75 +247,109 @@ void ComputeDurations(const Instrument &in, DurationInfo &result)
     bool   quarter_amplitude_time_found = false;
     size_t keyoff_out_time        = 0;
     bool   keyoff_out_time_found  = false;
-
-    const size_t audioBufferLength = 256;
-    const size_t audioBufferSize = 2 * audioBufferLength;
-    int16_t audioBuffer[audioBufferSize];
-
-    // For up to 40 seconds, measure mean amplitude.
     double highest_sofar = 0;
     short sound_min = 0, sound_max = 0;
 
-    for(unsigned period = 0; period < max_period_on; ++period, ++windows_passed_on)
+    explicit State(const Instrument &instrument);
+    void generatePeriod(bool findExtremes);
+    double measureRms();
+    void finishOn(unsigned windows_passed_on);
+    void advanceOn();
+    void advanceReplay();
+    void advanceOff();
+};
+
+Measurement::State::State(const Instrument &instrument)
+    : in(instrument), chip(OPNChip_OPN2)
+{
+    audioHistory.reset(std::ceil(historyLength * g_outputRate));
+    window.reset(new double[audioHistory.capacity()]);
+    synth.m_chip = &chip;
+    synth.resetChip();
+    synth.setInstrument(in);
+    synth.noteOn();
+}
+
+void Measurement::State::generatePeriod(bool findExtremes)
+{
+    const size_t audioBufferLength = 256;
+    int16_t audioBuffer[2 * audioBufferLength];
+
+    for(unsigned i = 0; i < samples_per_interval;)
     {
-        for(unsigned i = 0; i < samples_per_interval;)
+        size_t blocksize = samples_per_interval - i;
+        blocksize = (blocksize < audioBufferLength) ? blocksize : audioBufferLength;
+        synth.generate(audioBuffer, blocksize);
+        for (unsigned j = 0; j < blocksize; ++j)
         {
-            size_t blocksize = samples_per_interval - i;
-            blocksize = (blocksize < audioBufferLength) ? blocksize : audioBufferLength;
-            synth.generate(audioBuffer, blocksize);
-            for (unsigned j = 0; j < blocksize; ++j)
-            {
-                int16_t s = audioBuffer[2 * j];
-                audioHistory.add(s);
-                if(sound_min > s) sound_min = s;
-                if(sound_max < s) sound_max = s;
-            }
-            i += blocksize;
+            int16_t s = audioBuffer[2 * j];
+            audioHistory.add(s);
+            if(findExtremes && sound_min > s) sound_min = s;
+            if(findExtremes && sound_max < s) sound_max = s;
         }
-
-        if(winsize != audioHistory.size())
-        {
-            winsize = audioHistory.size();
-            HannWindow(window.get(), winsize);
-        }
-
-        double rms = MeasureRMS(audioHistory.data(), window.get(), winsize);
-        /* ======== Peak time detection ======== */
-        if(period == 0)
-        {
-            begin_amplitude = rms;
-            peak_amplitude_value = rms;
-            peak_amplitude_time = 0;
-        }
-        else if(rms > peak_amplitude_value)
-        {
-            peak_amplitude_value = rms;
-            peak_amplitude_time  = period;
-            // In next step, update the quater amplitude time
-            quarter_amplitude_time_found = false;
-        }
-        else if(!quarter_amplitude_time_found && (rms <= peak_amplitude_value * min_coefficient_on))
-        {
-            quarter_amplitude_time = period;
-            quarter_amplitude_time_found = true;
-        }
-        /* ======== Peak time detection =END==== */
-        if(rms > highest_sofar)
-            highest_sofar = rms;
-
-        if((period > max_silent * interval) &&
-           ( (rms < highest_sofar * min_coefficient_on) || (sound_min >= -1 && sound_max <= 1) )
-        )
-            break;
+        i += blocksize;
     }
+}
 
+double Measurement::State::measureRms()
+{
+    if(winsize != audioHistory.size())
+    {
+        winsize = audioHistory.size();
+        HannWindow(window.get(), winsize);
+    }
+    return MeasureRMS(audioHistory.data(), window.get(), winsize);
+}
+
+// For up to 40 seconds, measure mean amplitude.
+void Measurement::State::advanceOn()
+{
+    generatePeriod(true);
+    double rms = measureRms();
+
+    /* ======== Peak time detection ======== */
+    if(period == 0)
+    {
+        begin_amplitude = rms;
+        peak_amplitude_value = rms;
+        peak_amplitude_time = 0;
+    }
+    else if(rms > peak_amplitude_value)
+    {
+        peak_amplitude_value = rms;
+        peak_amplitude_time  = period;
+        // In next step, update the quater amplitude time
+        quarter_amplitude_time_found = false;
+    }
+    else if(!quarter_amplitude_time_found && (rms <= peak_amplitude_value * min_coefficient_on))
+    {
+        quarter_amplitude_time = period;
+        quarter_amplitude_time_found = true;
+    }
+    /* ======== Peak time detection =END==== */
+    if(rms > highest_sofar)
+        highest_sofar = rms;
+
+    if((period > max_silent * interval) &&
+       ( (rms < highest_sofar * min_coefficient_on) || (sound_min >= -1 && sound_max <= 1) )
+    )
+        finishOn(period);
+    else if(++period == max_period_on)
+        finishOn(period);
+}
+
+void Measurement::State::finishOn(unsigned windows_passed_on)
+{
     if(!quarter_amplitude_time_found)
         quarter_amplitude_time = windows_passed_on;
+
+    period = 0;
 
     if(windows_passed_on >= max_period_on)
     {
         // Just Keyoff the note
         synth.noteOff();
+        phase = Phase_Off;
     }
     else
     {
@@ -330,71 +359,85 @@ void ComputeDurations(const Instrument &in, DurationInfo &result)
         synth.noteOn();
 
         audioHistory.reset(std::ceil(historyLength * g_outputRate));
-        for(unsigned period = 0;
-            ((period < peak_amplitude_time) || (period == 0)) && (period < max_period_on);
-            ++period)
-        {
-            for(unsigned i = 0; i < samples_per_interval;)
-            {
-                size_t blocksize = samples_per_interval - i;
-                blocksize = (blocksize < audioBufferLength) ? blocksize : audioBufferLength;
-                synth.generate(audioBuffer, blocksize);
-                for (unsigned j = 0; j < blocksize; ++j)
-                    audioHistory.add(audioBuffer[2 * j]);
-                i += blocksize;
-            }
-        }
-        synth.noteOff();
+        phase = Phase_Replay;
     }
+}
 
-    // Now, for up to 60 seconds, measure mean amplitude.
-    for(unsigned period = 0; period < max_period_off; ++period, ++windows_passed_off)
+void Measurement::State::advanceReplay()
+{
+    generatePeriod(false);
+    if(++period >= peak_amplitude_time)
     {
-        for(unsigned i = 0; i < samples_per_interval;)
-        {
-            size_t blocksize = samples_per_interval - i;
-            blocksize = (blocksize < 256) ? blocksize : 256;
-            synth.generate(audioBuffer, blocksize);
-            for (unsigned j = 0; j < blocksize; ++j)
-            {
-                int16_t s = audioBuffer[2 * j];
-                audioHistory.add(s);
-                if(sound_min > s) sound_min = s;
-                if(sound_max < s) sound_max = s;
-            }
-            i += blocksize;
-        }
+        synth.noteOff();
+        period = 0;
+        phase = Phase_Off;
+    }
+}
 
-        if(winsize != audioHistory.size())
-        {
-            winsize = audioHistory.size();
-            HannWindow(window.get(), winsize);
-        }
+// Now, for up to 60 seconds, measure mean amplitude.
+void Measurement::State::advanceOff()
+{
+    generatePeriod(true);
+    double rms = measureRms();
 
-        double rms = MeasureRMS(audioHistory.data(), window.get(), winsize);
-        /* ======== Find Key Off time ======== */
-        if(!keyoff_out_time_found && (rms <= peak_amplitude_value * min_coefficient_off))
+    /* ======== Find Key Off time ======== */
+    if(!keyoff_out_time_found && (rms <= peak_amplitude_value * min_coefficient_off))
+    {
+        keyoff_out_time = period;
+        keyoff_out_time_found = true;
+    }
+    /* ======== Find Key Off time ==END=== */
+    if(rms < highest_sofar * min_coefficient_off)
+        phase = Phase_Finished;
+    else if((period > max_silent * interval) && (sound_min >= -1 && sound_max <= 1))
+        phase = Phase_Finished;
+    else if(++period == max_period_off)
+        phase = Phase_Finished;
+}
+
+Measurement::Measurement(const Instrument &in)
+    : m_state(new State(in)), m_result()
+{
+}
+
+Measurement::~Measurement()
+{
+}
+
+bool Measurement::advance(unsigned periods)
+{
+    State &st = *m_state;
+
+    for(; periods > 0 && st.phase != State::Phase_Finished; --periods)
+    {
+        switch(st.phase)
         {
-            keyoff_out_time = period;
-            keyoff_out_time_found = true;
-        }
-        /* ======== Find Key Off time ==END=== */
-        if(rms < highest_sofar * min_coefficient_off)
+        case State::Phase_On:
+            st.advanceOn();
             break;
-
-        if((period > max_silent * interval) && (sound_min >= -1 && sound_max <= 1))
+        case State::Phase_Replay:
+            st.advanceReplay();
             break;
+        default:
+            st.advanceOff();
+            break;
+        }
     }
 
-    result.peak_amplitude_time = peak_amplitude_time;
-    result.peak_amplitude_value = peak_amplitude_value;
-    result.begin_amplitude = begin_amplitude;
-    result.quarter_amplitude_time = (double)quarter_amplitude_time;
-    result.keyoff_out_time = (double)keyoff_out_time;
+    if(st.phase != State::Phase_Finished)
+        return false;
 
-    result.ms_sound_kon  = (int64_t)(quarter_amplitude_time * 1000.0 / interval);
-    result.ms_sound_koff = (int64_t)(keyoff_out_time        * 1000.0 / interval);
-    result.nosound = (peak_amplitude_value < 0.5) || ((sound_min >= -1) && (sound_max <= 1));
+    DurationInfo &result = m_result;
+    result.peak_amplitude_time = st.peak_amplitude_time;
+    result.peak_amplitude_value = st.peak_amplitude_value;
+    result.begin_amplitude = st.begin_amplitude;
+    result.quarter_amplitude_time = (double)st.quarter_amplitude_time;
+    result.keyoff_out_time = (double)st.keyoff_out_time;
+
+    result.ms_sound_kon  = (int64_t)(st.quarter_amplitude_time * 1000.0 / State::interval);
+    result.ms_sound_koff = (int64_t)(st.keyoff_out_time * 1000.0 / State::interval);
+    result.nosound = (st.peak_amplitude_value < 0.5) || ((st.sound_min >= -1) && (st.sound_max <= 1));
+    return true;
 }
 
 }  // namespace Measurer

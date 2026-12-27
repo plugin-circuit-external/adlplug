@@ -24,6 +24,9 @@ public:
     void paint(Graphics &) override;
     void resized() override;
 
+    // The file has been changed by something else
+    void reload_configuration();
+
 private:
     AdlplugAudioProcessor &proc_;
     std::unique_ptr<Custom_Look_And_Feel> lnf_;

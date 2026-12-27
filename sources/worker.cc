@@ -7,9 +7,8 @@
 #include "plugin_processor.h"
 #include "parameter_block.h"
 #include "adl/measurer.h"
-#include <chrono>
+#include <algorithm>
 #include <cassert>
-namespace stc = std::chrono;
 
 #if 1
 #   define trace(fmt, ...)
@@ -24,88 +23,60 @@ Worker::Worker(AdlplugAudioProcessor &proc)
 
 Worker::~Worker()
 {
-    std::thread &th = thread_;
-    if (th.joinable())
-        th.join();
 }
 
-void Worker::start_worker()
+bool Worker::has_work() const
 {
-    std::thread &th = thread_;
-    stop_worker();
-    quit_.store(0);
-    th = std::thread([this]() { run(); });
+    return measuring_.load() || proc_.message_queue_to_worker().get_num_ready() > 0;
 }
 
-void Worker::stop_worker()
+void Worker::handle_messages()
 {
-    std::thread &th = thread_;
-    if (th.joinable()) {
-        quit_.store(1);
-        sem_.post();
-        th.join();
+    Simple_Fifo &mq_recv = proc_.message_queue_to_worker();
+    while (Buffered_Message msg = Messages::read(mq_recv)) {
+        handle_message(msg);
+        Messages::finish_read(mq_recv, msg);
     }
 }
 
 void Worker::run()
 {
-    AdlplugAudioProcessor &proc = proc_;
-    Semaphore &sem = sem_;
+    handle_messages();
 
-    Simple_Fifo &mq_recv = proc.message_queue_to_worker();
-    Simple_Fifo &mq_send = proc.message_queue_for_worker();
-
-    trace("Start");
-
-    bool should_exit = false;
-    while (!should_exit) {
-        sem.wait();
-        should_exit = quit_.load();
-        if (should_exit)
-            break;
-
-        Buffered_Message msg_recv = Messages::read(mq_recv);
-        assert(msg_recv);
-        handle_message(msg_recv);
-        Messages::finish_read(mq_recv, msg_recv);
-        while (sem.try_wait() && !(should_exit = quit_.load())) {
-            msg_recv = Messages::read(mq_recv);
-            assert(msg_recv);
-            handle_message(msg_recv);
-            Messages::finish_read(mq_recv, msg_recv);
-        }
-
-        if (should_exit)
-            break;
-
-        if (!measure_requests_.empty()) {
-            Message_Header hdr(Worker_Message::MeasurementResult, sizeof(Messages::Worker::MeasurementResult));
-            Buffered_Message msg_send;
-            while (!should_exit && !(msg_send = Messages::write(mq_send, hdr))) {
-                std::this_thread::sleep_for(stc::milliseconds(1));
-                while (sem.try_wait() && !(should_exit = quit_.load())) {
-                    msg_recv = Messages::read(mq_recv);
-                    assert(msg_recv);
-                    handle_message(msg_recv);
-                    Messages::finish_read(mq_recv, msg_recv);
-                }
-            }
-
-            if (should_exit)
-                break;
-
-            auto &body = *(Messages::Worker::MeasurementResult *)msg_send.data;
-            auto it = measure_requests_.begin();
-            measure(it->first, it->second, body);
-            Messages::finish_write(mq_send, msg_send);
-            measure_requests_.erase(it);
-        }
+    if (!measurement_) {
+        auto it = measure_requests_.begin();
+        if (it == measure_requests_.end())
+            return;
+        measured_id_ = it->first;
+        measured_instrument_ = it->second;
+        measure_requests_.erase(it);
+        measurement_.reset(new Measurer::Measurement(measured_instrument_));
     }
 
-    trace("Stop");
+    // 1/150 of a second each, the host's main thread is not to wait long
+    if (!measurement_->advance(20))
+        return;
+
+    Simple_Fifo &mq_send = proc_.message_queue_for_worker();
+    Message_Header hdr(Worker_Message::MeasurementResult, sizeof(Messages::Worker::MeasurementResult));
+    Buffered_Message msg = Messages::write(mq_send, hdr);
+    if (!msg)
+        return;  // full, again with the next call
+
+    const Measurer::DurationInfo &result = measurement_->result();
+    auto &body = *(Messages::Worker::MeasurementResult *)msg.data;
+    body.bank = Bank_Id::from_integer(measured_id_ >> 7);
+    body.program = measured_id_ & 127;
+    body.instrument = measured_instrument_;
+    body.ms_sound_kon = result.ms_sound_kon;
+    body.ms_sound_koff = result.ms_sound_koff;
+    Messages::finish_write(mq_send, msg);
+
+    measurement_.reset();
+    measuring_.store(!measure_requests_.empty());
 }
 
-void Worker::handle_message(Buffered_Message &msg)
+void Worker::handle_message(const Buffered_Message &msg)
 {
     AdlplugAudioProcessor &proc = proc_;
 
@@ -119,14 +90,17 @@ void Worker::handle_message(Buffered_Message &msg)
               id.percussive ? 'P' : 'M', id.msb, id.lsb, program);
         uint32_t full_id = (id.to_integer() << 7) | program;
         measure_requests_[full_id] = body.instrument;
+        if (measurement_ && measured_id_ == full_id)
+            measurement_.reset();  // of an instrument which has changed since
+        measuring_.store(true);
         break;
     }
     case Fx_Message::RequestChipSettings: {
         const auto &body = *(const Messages::Fx::RequestChipSettings *)msg.data;
         unsigned emulator = body.cs.emulator;
-        unsigned nchip = std::min(body.cs.chip_count, 100u);
+        unsigned nchip = std::min(std::max(body.cs.chip_count, 1u), 100u);
         trace("Chip settings requested");
-        std::unique_lock<std::mutex> lock = proc.acquire_player_nonrt();
+        const ScopedLock lock(proc.player_lock());
         proc.panic_nonrt();
         proc.set_chip_emulator_nonrt(emulator);
         proc.set_num_chips_nonrt(nchip);
@@ -142,26 +116,4 @@ void Worker::handle_message(Buffered_Message &msg)
     default:
         assert(false);
     }
-}
-
-void Worker::measure(uint32_t full_id, const Instrument &ins, Messages::Worker::MeasurementResult &body)
-{
-    Bank_Id id = Bank_Id::from_integer(full_id >> 7);
-    unsigned program = full_id & 127;
-
-    trace("Measuring for %c%u:%u:%u",
-          id.percussive ? 'P' : 'M', id.msb, id.lsb, program);
-
-    Measurer::DurationInfo result;
-    Measurer::ComputeDurations(ins, result);
-
-    trace("Finished measuring %c%u:%u:%u: %lu ms on, %lu ms off",
-          id.percussive ? 'P' : 'M', id.msb, id.lsb, program,
-          result.ms_sound_kon, result.ms_sound_koff);
-
-    body.bank = id;
-    body.program = program;
-    body.instrument = ins;
-    body.ms_sound_kon = result.ms_sound_kon;
-    body.ms_sound_koff = result.ms_sound_koff;
 }

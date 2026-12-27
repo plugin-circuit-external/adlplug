@@ -11,6 +11,7 @@ public:
     Midi_Keyboard_Ex(MidiKeyboardState &state, Orientation orientation);
     void highlight_note(unsigned note, unsigned velocity);
     void designate_note(int note);
+    void colourChanged() override;
 
 protected:
     void drawWhiteNote(int note, Graphics &g, Rectangle<float> area, bool is_down, bool is_over, Colour line_colour, Colour text_colour) override;
@@ -18,6 +19,7 @@ protected:
 
 private:
     uint8_t highlight_value_[128] = {};
+    bool drawing_highlight_ = false;
     int designated_note_ = -1;
     Colour designated_note_color_;
 

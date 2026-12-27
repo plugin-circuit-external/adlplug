@@ -7,6 +7,13 @@
 #include "parameter_block.h"
 #include "adl/chip_settings.h"
 #include "adl/player.h"
+#include <algorithm>
+
+#if defined(ADLPLUG_OPL3)
+static constexpr unsigned max_volume_model = ADLMIDI_VolumeModel_9X - 1;
+#elif defined(ADLPLUG_OPN2)
+static constexpr unsigned max_volume_model = OPNMIDI_VolumeModel_9X - 1;
+#endif
 
 Chip_Settings get_player_chip_settings(const Player &pl)
 {
@@ -37,18 +44,24 @@ Instrument_Global_Parameters get_player_global_parameters(const Player &pl)
 
 void set_player_chip_settings(Player &pl, const Chip_Settings &cs)
 {
-    pl.set_emulator(cs.emulator);
-    pl.set_num_chips(cs.chip_count);
+    // States can come from a build with other emulators, or be damaged
+    const Emulator_Defaults &defaults = get_emulator_defaults();
+    const bool available = cs.emulator < (unsigned)defaults.choices.size() &&
+        defaults.choices[(int)cs.emulator].isNotEmpty();
+    const unsigned chip_count = std::min(std::max(cs.chip_count, 1u), 100u);
+    pl.panic();
+    pl.set_emulator(available ? cs.emulator : defaults.default_index);
+    pl.set_num_chips(chip_count);
 #if defined(ADLPLUG_OPL3)
-    pl.set_num_4ops(cs.fourop_count);
+    pl.set_num_4ops(std::min(cs.fourop_count, 6 * chip_count));
 #elif defined(ADLPLUG_OPN2)
-    pl.set_chip_type(cs.chip_type);
+    pl.set_chip_type(std::min(cs.chip_type, 1u));
 #endif
 }
 
 void set_player_global_parameters(Player &pl, const Instrument_Global_Parameters &gp)
 {
-    pl.set_volume_model(gp.volume_model + 1);
+    pl.set_volume_model(std::min(gp.volume_model, max_volume_model) + 1);
 #if defined(ADLPLUG_OPL3)
     pl.set_deep_tremolo(gp.deep_tremolo);
     pl.set_deep_vibrato(gp.deep_vibrato);

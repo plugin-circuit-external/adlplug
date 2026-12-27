@@ -111,7 +111,7 @@ struct Bank_Id : ADL_BankId
     constexpr Bank_Id(uint8_t msb, uint8_t lsb, bool percussive) noexcept
         : ADL_BankId{percussive, msb, lsb} {}
     constexpr explicit operator bool() const noexcept
-        { return msb < 0x7f; }
+        { return msb <= 0x7f; }
     constexpr bool operator==(const Bank_Id &o) const noexcept
         { return msb == o.msb && lsb == o.lsb && (bool)percussive == (bool)o.percussive; }
     constexpr bool operator!=(const Bank_Id &o) const noexcept

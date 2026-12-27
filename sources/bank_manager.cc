@@ -5,7 +5,6 @@
 
 #include "bank_manager.h"
 #include "plugin_processor.h"
-#include "worker.h"
 #include "messages.h"
 #include "adl/player.h"
 #include "adl/wopx_file.h"
@@ -461,9 +460,6 @@ bool Bank_Manager::emit_measurement_request(const Bank_Info &info, unsigned prog
     data.program = program;
     pl.ensure_get_instrument(info.bank, program, data.instrument);
     Messages::finish_write(queue, msg);
-
-    Worker *worker = proc.worker();
-    worker->postSemaphore();
 
     return true;
 }

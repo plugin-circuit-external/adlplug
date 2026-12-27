@@ -1,0 +1,177 @@
+version = "1.0.2"
+title = "ADLplug and OPNplug"
+description = "FM synthesizers with the sound chips of old computers"
+authors = ["Jean Pierre Cimalando"]
+license = "BSL-1.0"
+homepage = "https://github.com/jpcima/ADLplug"
+
+[bundle.adlplug]
+title = "ADLplug"
+description = "FM synthesizer with the OPL3 chip of the Sound Blaster cards, 16 parts and an editor for its instruments"
+
+[[bundle.adlplug.component]]
+name = "Liberation Fonts"
+kind = "font"
+license = "OFL-1.1"
+url = "https://github.com/liberationfonts/liberation-fonts"
+note = "version 2.00.1, fewer characters"
+paths = ["resources/ui/fonts/Sans-Regular.ttf.gz", "resources/ui/fonts/Sans-Bold.ttf.gz", "resources/ui/fonts/Sans-Italic.ttf.gz", "resources/ui/fonts/Sans-BoldItalic.ttf.gz", "resources/ui/fonts/Serif-Regular.ttf.gz", "resources/ui/fonts/Serif-Bold.ttf.gz", "resources/ui/fonts/Serif-Italic.ttf.gz", "resources/ui/fonts/Serif-BoldItalic.ttf.gz", "resources/ui/fonts/Mono-Regular.ttf.gz", "resources/ui/fonts/Mono-Bold.ttf.gz", "resources/ui/fonts/Mono-Italic.ttf.gz", "resources/ui/fonts/Mono-BoldItalic.ttf.gz"]
+notice = ["wclap/licenses/OFL-Liberation.txt"]
+
+[[bundle.adlplug.component]]
+name = "Noto Emoji"
+kind = "artwork"
+license = "Apache-2.0"
+url = "https://github.com/googlefonts/noto-emoji"
+paths = ["resources/ui/noto-emoji"]
+notice = ["resources/ui/noto-emoji/LICENSE"]
+
+[[bundle.adlplug.component]]
+name = "libADLMIDI"
+license = "GPL-3.0-or-later"
+url = "https://github.com/Wohlstand/libADLMIDI"
+copyright = ["Copyright (c) 2010-2014 Joel Yliluoma", "Copyright (c) 2015-2019 Vitaly Novichkov"]
+paths = ["thirdparty/libADLMIDI/src", "thirdparty/libADLMIDI/include"]
+notice = ["thirdparty/libADLMIDI/src/adlmidi.cpp", "thirdparty/libADLMIDI/LICENSE.GPL-3.txt"]
+
+[[bundle.adlplug.component]]
+name = "OPL3 Bank Editor (measurement of durations)"
+license = "GPL-3.0-or-later"
+url = "https://github.com/Wohlstand/OPL3BankEditor"
+paths = ["sources/opl3/adl/measurer/measurer.cpp", "sources/opl3/adl/measurer/measurer.h"]
+notice = ["sources/opl3/adl/measurer/measurer.cpp", "thirdparty/libADLMIDI/LICENSE.GPL-3.txt"]
+
+[[bundle.adlplug.component]]
+name = "DOSBox OPL emulator"
+license = "GPL-2.0-or-later"
+url = "https://www.dosbox.com"
+paths = ["sources/opl3/adl/measurer/chips/dosbox", "thirdparty/libADLMIDI/src/chips/dosbox"]
+notice = ["sources/opl3/adl/measurer/chips/dosbox/dbopl.cpp"]
+
+[[bundle.adlplug.component]]
+name = "Interfaces over the OPL3 emulators"
+license = "LGPL-2.1-or-later"
+url = "https://github.com/Wohlstand/libADLMIDI"
+paths = ["sources/opl3/adl/measurer/chips/dosbox_opl3.cpp", "sources/opl3/adl/measurer/chips/dosbox_opl3.h", "sources/opl3/adl/measurer/chips/opl_chip_base.h", "thirdparty/libADLMIDI/src/chips/dosbox_opl3.cpp", "thirdparty/libADLMIDI/src/chips/dosbox_opl3.h", "thirdparty/libADLMIDI/src/chips/java_opl3.cpp", "thirdparty/libADLMIDI/src/chips/java_opl3.h", "thirdparty/libADLMIDI/src/chips/nuked_opl3.cpp", "thirdparty/libADLMIDI/src/chips/nuked_opl3.h", "thirdparty/libADLMIDI/src/chips/nuked_opl3_v174.cpp", "thirdparty/libADLMIDI/src/chips/nuked_opl3_v174.h", "thirdparty/libADLMIDI/src/chips/opal_opl3.cpp", "thirdparty/libADLMIDI/src/chips/opal_opl3.h", "thirdparty/libADLMIDI/src/chips/opl_chip_base.h", "thirdparty/libADLMIDI/src/chips/opl_chip_base.tcc"]
+notice = ["sources/opl3/adl/measurer/chips/dosbox_opl3.cpp", "thirdparty/libADLMIDI/LICENSE.LGPL-2.1.txt"]
+
+[[bundle.adlplug.component]]
+name = "Nuked OPL3"
+license = "LGPL-2.1-or-later"
+url = "https://github.com/nukeykt/Nuked-OPL3"
+paths = ["thirdparty/libADLMIDI/src/chips/nuked"]
+notice = ["thirdparty/libADLMIDI/src/chips/nuked/nukedopl3.c", "thirdparty/libADLMIDI/LICENSE.LGPL-2.1.txt"]
+
+[[bundle.adlplug.component]]
+name = "Waveforms of the OPL3, from Nuked OPL3"
+license = "LGPL-2.1-or-later"
+url = "https://github.com/nukeykt/Nuked-OPL3"
+paths = ["sources/opl3/ui/components/opl3_waves.cc"]
+notice = ["sources/opl3/ui/components/opl3_waves.cc", "thirdparty/libADLMIDI/LICENSE.LGPL-2.1.txt"]
+
+[[bundle.adlplug.component]]
+name = "Java OPL3 emulator"
+license = "LGPL-2.1-or-later"
+url = "https://www.cozendey.com"
+paths = ["thirdparty/libADLMIDI/src/chips/java"]
+notice = ["thirdparty/libADLMIDI/src/chips/java/JavaOPL3.hpp", "thirdparty/libADLMIDI/LICENSE.LGPL-2.1.txt"]
+
+[[bundle.adlplug.component]]
+name = "Opal OPL3 emulator"
+license = "LicenseRef-Public-Domain"
+url = "https://www.3eality.com"
+paths = ["thirdparty/libADLMIDI/src/chips/opal"]
+notice = ["thirdparty/libADLMIDI/src/chips/opal/LICENSE.txt"]
+
+[[bundle.adlplug.component]]
+name = "WOPL file format"
+license = "MIT"
+url = "https://github.com/Wohlstand/OPL3BankEditor"
+paths = ["thirdparty/wopl/wopl", "thirdparty/libADLMIDI/src/wopl"]
+notice = ["thirdparty/libADLMIDI/src/wopl/wopl_file.c"]
+
+[[bundle.adlplug.component]]
+name = "DMXOPL"
+kind = "presets"
+license = "MIT"
+url = "https://github.com/sneakernets/DMXOPL"
+copyright = ["Copyright (c) 2017 Sneakernets"]
+paths = ["wclap/banks/DMXOPL3.wopl"]
+notice = ["wclap/licenses/DMXOPL.txt"]
+
+[bundle.opnplug]
+title = "OPNplug"
+description = "FM synthesizer with the OPN2 chip of the Mega Drive, 16 parts and an editor for its instruments"
+
+[[bundle.opnplug.component]]
+name = "Liberation Fonts"
+kind = "font"
+license = "OFL-1.1"
+url = "https://github.com/liberationfonts/liberation-fonts"
+note = "version 2.00.1, fewer characters"
+paths = ["resources/ui/fonts/Sans-Regular.ttf.gz", "resources/ui/fonts/Sans-Bold.ttf.gz", "resources/ui/fonts/Sans-Italic.ttf.gz", "resources/ui/fonts/Sans-BoldItalic.ttf.gz", "resources/ui/fonts/Serif-Regular.ttf.gz", "resources/ui/fonts/Serif-Bold.ttf.gz", "resources/ui/fonts/Serif-Italic.ttf.gz", "resources/ui/fonts/Serif-BoldItalic.ttf.gz", "resources/ui/fonts/Mono-Regular.ttf.gz", "resources/ui/fonts/Mono-Bold.ttf.gz", "resources/ui/fonts/Mono-Italic.ttf.gz", "resources/ui/fonts/Mono-BoldItalic.ttf.gz"]
+notice = ["wclap/licenses/OFL-Liberation.txt"]
+
+[[bundle.opnplug.component]]
+name = "Noto Emoji"
+kind = "artwork"
+license = "Apache-2.0"
+url = "https://github.com/googlefonts/noto-emoji"
+paths = ["resources/ui/noto-emoji"]
+notice = ["resources/ui/noto-emoji/LICENSE"]
+
+[[bundle.opnplug.component]]
+name = "libOPNMIDI"
+license = "GPL-3.0-or-later"
+url = "https://github.com/Wohlstand/libOPNMIDI"
+copyright = ["Copyright (c) 2010-2014 Joel Yliluoma", "Copyright (c) 2017-2019 Vitaly Novichkov"]
+paths = ["thirdparty/libOPNMIDI/src", "thirdparty/libOPNMIDI/include"]
+notice = ["thirdparty/libOPNMIDI/src/opnmidi.cpp", "thirdparty/libOPNMIDI/LICENSE.GPL-3.txt"]
+
+[[bundle.opnplug.component]]
+name = "OPN2 Bank Editor (measurement of durations)"
+license = "GPL-3.0-or-later"
+url = "https://github.com/Wohlstand/OPN2BankEditor"
+paths = ["sources/opn2/adl/measurer/measurer.cpp", "sources/opn2/adl/measurer/measurer.h"]
+notice = ["sources/opn2/adl/measurer/measurer.cpp", "thirdparty/libOPNMIDI/LICENSE.GPL-3.txt"]
+
+[[bundle.opnplug.component]]
+name = "Interfaces over the OPN2 emulators"
+license = "LGPL-2.1-or-later"
+url = "https://github.com/Wohlstand/libOPNMIDI"
+paths = ["thirdparty/libOPNMIDI/src/chips/gens_opn2.cpp", "thirdparty/libOPNMIDI/src/chips/gens_opn2.h", "thirdparty/libOPNMIDI/src/chips/nuked_opn2.cpp", "thirdparty/libOPNMIDI/src/chips/nuked_opn2.h", "thirdparty/libOPNMIDI/src/chips/opn_chip_base.h", "thirdparty/libOPNMIDI/src/chips/opn_chip_base.tcc", "thirdparty/libOPNMIDI/src/chips/opn_chip_family.h"]
+notice = ["thirdparty/libOPNMIDI/src/chips/gens_opn2.cpp", "thirdparty/libOPNMIDI/LICENSE.LGPL-2.1.txt"]
+
+[[bundle.opnplug.component]]
+name = "Nuked OPN2"
+license = "LGPL-2.1-or-later"
+url = "https://github.com/nukeykt/Nuked-OPN2"
+paths = ["thirdparty/libOPNMIDI/src/chips/nuked"]
+notice = ["thirdparty/libOPNMIDI/src/chips/nuked/ym3438.c", "thirdparty/libOPNMIDI/LICENSE.LGPL-2.1.txt"]
+
+[[bundle.opnplug.component]]
+name = "YM2612 emulator of Gens and Game_Music_Emu"
+license = "LGPL-2.1-or-later"
+url = "https://bitbucket.org/mpyne/game-music-emu"
+paths = ["thirdparty/libOPNMIDI/src/chips/gens"]
+notice = ["thirdparty/libOPNMIDI/src/chips/gens/Ym2612_Emu.cpp", "thirdparty/libOPNMIDI/LICENSE.LGPL-2.1.txt"]
+
+[[bundle.opnplug.component]]
+name = "WOPN file format"
+license = "MIT"
+url = "https://github.com/Wohlstand/OPN2BankEditor"
+paths = ["thirdparty/wopn/wopn", "thirdparty/libOPNMIDI/src/wopn"]
+notice = ["thirdparty/libOPNMIDI/src/wopn/wopn_file.c"]
+
+[[bundle.opnplug.component]]
+name = "DMXOPN2"
+kind = "presets"
+license = "MIT"
+url = "https://github.com/sneakernets/DMXOPN2"
+paths = ["wclap/banks/DMXOPN2.wopn"]
+notice = ["wclap/licenses/DMXOPN2.txt"]
+
+[upstream]
+repository = "https://github.com/jpcima/ADLplug"
+commit = "d22fec03db1ab6458c22ea036217983cfb2a82a1"
+changes = "Built for WebAssembly. Without the original's instrument banks, the cores of MAME, Genesis Plus GX and Neko Project II and the logos of the cores, with a bank of its own and MIT licensed ones instead, real-time safety and bug fixes, see wclap/NOTES.md."

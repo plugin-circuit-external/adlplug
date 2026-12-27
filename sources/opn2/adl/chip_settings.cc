@@ -5,14 +5,13 @@
 
 #include "chip_settings.h"
 #include "player.h"
-#include "resources.h"
+#if !defined(ADLPLUG_HEADLESS)
+#include "ui/utility/emulator_icon.h"
+#endif
+#include <algorithm>
+#include <cstring>
 #include <mutex>
 #include <memory>
-
-RESOURCE(Res, emu_mame);
-RESOURCE(Res, emu_nuked);
-RESOURCE(Res, emu_gens);
-RESOURCE(Res, emu_neko);
 
 std::unique_ptr<Emulator_Defaults> emulator_defaults_;
 std::mutex emulator_defaults_mutex_;
@@ -44,29 +43,17 @@ Emulator_Defaults &get_emulator_defaults()
         std::transform(name.begin(), name.end(), name.begin(),
                        [](unsigned char c) -> unsigned char
                            { return (c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c; });
-        if (name.size() >= 4 && !memcmp(name.data(), "mame", 4))
+        if (name.size() >= 4 && !memcmp(name.data(), "gens", 4))
             default_index = i;
     }
     defaults->default_index = (default_index != ~0u) ? default_index : 0;
 
+#if !defined(ADLPLUG_HEADLESS)
     //
     defaults->images.reset(new Image[count]);
-    Image icon_mame = ImageFileFormat::loadFrom(Res::emu_mame.data, Res::emu_mame.size);
-    Image icon_nuked = ImageFileFormat::loadFrom(Res::emu_nuked.data, Res::emu_nuked.size);
-    Image icon_gens = ImageFileFormat::loadFrom(Res::emu_gens.data, Res::emu_gens.size);
-    Image icon_neko = ImageFileFormat::loadFrom(Res::emu_neko.data, Res::emu_neko.size);
-    for (unsigned i = 0; i < count; ++i) {
-        const String &name = defaults->choices[i];
-        String lowerName = name.toLowerCase();
-        if (lowerName.startsWith("mame"))
-            defaults->images[i] = icon_mame;
-        else if (lowerName.startsWith("nuked"))
-            defaults->images[i] = icon_nuked;
-        else if (lowerName.startsWith("gens"))
-            defaults->images[i] = icon_gens;
-        else if (lowerName.startsWith("neko"))
-            defaults->images[i] = icon_neko;
-    }
+    for (unsigned i = 0; i < count; ++i)
+        defaults->images[i] = create_emulator_icon(defaults->choices[i]);
+#endif
 
     emulator_defaults_ = std::move(defaults_u);
     return *defaults;

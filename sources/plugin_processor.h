@@ -12,9 +12,12 @@
 #include "utility/processor_ex.h"
 #include "JuceHeader.h"
 #include <folly/AtomicBitSet.h>
+#include <atomic>
 #include <bitset>
+#include <deque>
 #include <memory>
-#include <mutex>
+#include <vector>
+enum class User_Message;
 class Player;
 class Bank_Manager;
 class Simple_Fifo;
@@ -37,11 +40,23 @@ public:
     //==========================================================================
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void reset() override;
 
     bool is_playback_ready() const
         { return ready_.load(); }
 
-    std::unique_lock<std::mutex> acquire_player_nonrt();
+    // The player is used by the audio thread inside of `processBlock`, for which
+    // the plugin wrapper takes the callback lock. Everyone else has to take it.
+    const CriticalSection &player_lock() const
+        { return getCallbackLock(); }
+
+    // Main thread: hands over a message of the editor, without waiting
+    void post_user_message(User_Message tag, const void *body, unsigned size);
+    // Main thread: does the work which the audio thread leaves to it
+    void run_main_thread();
+    // Any thread: whether `run_main_thread` has something to do
+    bool needs_main_thread() const;
+
     unsigned num_chips_nonrt() const;
     void set_num_chips_nonrt(unsigned chips);
     unsigned chip_emulator_nonrt() const;
@@ -65,16 +80,21 @@ public:
     void process(float *outputs[], unsigned nframes, Midi_Input_Source &midi);
 
 private:
-    void process_messages(bool under_lock);
+    void create_player(double sample_rate);
+    void process_changes();
+    void process_messages();
     void process_parameter_changes();
+    bool have_pending_changes() const;
+    void move_user_backlog();
+    void flush_changes_nonrt();
+    void silence();
+    void clear_note_activity(unsigned channel);
     void process_notifications();
 
 public:
-    struct Message_Handler_Context;
     bool handle_midi(const uint8_t *data, unsigned len);
-    bool handle_message(const Buffered_Message &msg, Message_Handler_Context &ctx);
-    void begin_handling_messages(Message_Handler_Context &ctx) {}
-    void finish_handling_messages(Message_Handler_Context &ctx);
+    void handle_message(const Buffered_Message &msg);
+    void finish_handling_messages();
 
     void set_instrument_parameters_notifying_host(unsigned part_number);
 
@@ -104,21 +124,23 @@ private:
         { pr_changed_.set(changebit); }
     bool unmark_parameter_as_changed(unsigned changebit)
         { return pr_changed_.reset(changebit); }
+    bool is_parameter_marked_as_changed(unsigned changebit) const
+        { return pr_changed_.test(changebit); }
 
 public:
     Worker *worker() const
         { return worker_.get(); }
 
     double vu_level(unsigned channel) const
-        { return (channel < 2) ? lv_current_[channel] : 0; }
+        { return (channel < 2) ? lv_current_[channel].load() : 0; }
 
     double cpu_load() const
         { return cpu_load_; }
 
     unsigned midi_channel_note_count(unsigned channel) const
-        { return (channel < 16) ? midi_channel_note_count_[channel] : 0; }
+        { return (channel < 16) ? midi_channel_note_count_[channel].load() : 0; }
     bool midi_channel_note_active(unsigned channel, unsigned note) const
-        { return (channel < 16) ? midi_channel_note_active_[channel].test(note) : false; }
+        { return (channel < 16) ? ((midi_channel_note_active_[channel][(note & 127) / 32] >> (note % 32)) & 1) : false; }
 
     //==========================================================================
     const String getName() const override;
@@ -160,8 +182,10 @@ private:
 
     Dc_Filter dc_filter_[2];
     Vu_Monitor vu_monitor_[2];
-    double lv_current_[2] {};
-    double cpu_load_ = 0;
+    std::atomic<double> lv_current_[2] {};
+    std::atomic<double> cpu_load_ {0};
+    double cpu_time_spent_ = 0;
+    double cpu_time_available_ = 0;
 
     folly::AtomicBitSet<Cb_Count> pr_changed_;
     folly::AtomicBitSet<Cb_Count> to_notify_;
@@ -172,25 +196,57 @@ private:
         Bank_Id bank {0, 0, false};
         uint8_t program = 0;
     };
-    Selection selection_[16];
+    // The audio thread changes it on MIDI, the main thread saves it
+    class Atomic_Selection {
+    public:
+        operator Selection() const
+            {
+                uint32_t value = value_.load();
+                Selection sel;
+                sel.bank = Bank_Id::from_integer(value >> 7);
+                sel.program = value & 127;
+                return sel;
+            }
+        void operator=(const Selection &sel)
+            { value_.store((sel.bank.to_integer() << 7) | (sel.program & 127)); }
+    private:
+        std::atomic<uint32_t> value_ {0};
+    };
+    Atomic_Selection selection_[16];
 
     std::bitset<16> midi_channel_mask_;
-    unsigned midi_channel_note_count_[16] = {};
-    std::bitset<128> midi_channel_note_active_[16];
+    std::atomic<unsigned> midi_channel_note_count_[16] {};
+    std::atomic<uint32_t> midi_channel_note_active_[16][4] {};
     unsigned midi_bank_msb_[16] = {};
     unsigned midi_bank_lsb_[16] = {};
+    bool midi_channel_sustain_[16] = {};
 
     unsigned active_part_ = 0;
+
+    static constexpr double output_limit = 100.0;
 
     static constexpr unsigned bank_title_size_max = 64;
     char bank_title_[bank_title_size_max + 1] {};
 
-    std::mutex player_lock_;
+    // Protects the banks, their names, the title and the global parameters while
+    // they are changed, or read outside of the audio thread. The audio thread
+    // never waits: what it wants to change can stay in the queue. This way
+    // saving the state does not interrupt the sound.
+    CriticalSection banks_lock_;
 
     std::unique_ptr<Worker> worker_;
 
-    MemoryBlock last_state_information_;
+    double player_sample_rate_ = 0;
+    std::atomic<bool> reset_pending_ {false};
+    std::atomic<bool> have_backlog_ {false};
+    std::deque<std::vector<uint8_t>> user_backlog_;
+
+    std::atomic<uint32_t> block_count_ {0};
+    uint32_t last_block_count_ = 0;
+    uint32_t last_block_time_ = 0;
 
     //==========================================================================
+    friend struct Editor_Connection;  // WebCLAP: the editor in a module of its own
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AdlplugAudioProcessor)
 };

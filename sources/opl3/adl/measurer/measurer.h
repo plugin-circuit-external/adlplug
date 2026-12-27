@@ -18,6 +18,7 @@
 
 #pragma once
 #include <stdint.h>
+#include <memory>
 struct Instrument;
 
 namespace Measurer
@@ -35,5 +36,20 @@ namespace Measurer
         bool               nosound;
     };
 
-    void ComputeDurations(const Instrument &in, DurationInfo &result);
+    class Measurement
+    {
+    public:
+        explicit Measurement(const Instrument &in);
+        ~Measurement();
+
+        //! Goes on for some periods of 1/150 second, returns whether it's finished
+        bool advance(unsigned periods);
+        //! Valid when it's finished
+        const DurationInfo &result() const { return m_result; }
+
+    private:
+        struct State;
+        std::unique_ptr<State> m_state;
+        DurationInfo m_result;
+    };
 };

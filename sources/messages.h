@@ -39,6 +39,10 @@ namespace Messages {
     Buffered_Message read(Simple_Fifo &fifo) noexcept;
     void finish_read(Simple_Fifo &fifo, const Buffered_Message &msg) noexcept;
 
+    // Whether a message of the editor is complete and refers to existing parts,
+    // banks and programs
+    bool check_user_message(User_Message tag, const void *data, unsigned size) noexcept;
+
     Buffered_Message write(Simple_Fifo &fifo, const Message_Header &hdr) noexcept;
     void finish_write(Simple_Fifo &fifo, Buffered_Message &msg) noexcept;
 
@@ -56,6 +60,7 @@ namespace Messages {
 //------------------------------------------------------------------------------
 enum class User_Message {
     Midi = 0x1000,  // midi event
+    Panic,  // stops all the notes
     RequestBankSlots,  // requests the layout of banks and instruments
     RequestFullBankState,  // requests all the managed bank state
     RequestChipSettings,  // requests chip settings
@@ -80,6 +85,10 @@ enum class User_Message {
 
 namespace Messages {
 namespace User {
+
+struct Panic {
+    static constexpr User_Message tag = User_Message::Panic;
+};
 
 struct RequestBankSlots {
     static constexpr User_Message tag = User_Message::RequestBankSlots;

@@ -23,6 +23,7 @@ public:
     void drawButtonBackground(Graphics &g, Button &button, const Colour &background_colour, bool is_mouse_over_button, bool is_button_down) override;
 
     Font getComboBoxFont(ComboBox &box) override;
+    PopupMenu::Options getOptionsForComboBoxPopupMenu(ComboBox &box, Label &label) override;
 
     Label *createSliderTextBox(Slider &slider) override;
 
@@ -34,9 +35,9 @@ private:
         Custom_Tooltip_Entry()
             {}
         Custom_Tooltip_Entry(Custom_Tooltip_Entry &&other)
-            : component(other.component) {}
+            : component(std::move(other.component)) {}
         Custom_Tooltip_Entry &operator=(Custom_Tooltip_Entry &&other)
-            { return component = other.component, *this; }
+            { return component = std::move(other.component), *this; }
         OptionalScopedPointer<Component> component;
         JUCE_DECLARE_NON_COPYABLE(Custom_Tooltip_Entry)
     };

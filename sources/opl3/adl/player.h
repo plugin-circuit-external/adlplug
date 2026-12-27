@@ -31,8 +31,12 @@ public:
 
     void reset()
         { adl_reset(player_.get()); }
-    void panic()
-        { adl_panic(player_.get()); }
+    void panic();
+    // Real-time safe: ends all notes with their releases and resets the
+    // controllers, the programs remain
+    void silence();
+    // Real-time safe: ends the releases of notes which are off, and any others
+    void cut_releases();
     unsigned reserve_banks(unsigned banks)
         { return adl_reserveBanks(player_.get(), banks); }
     bool load_bank_data(const void *mem, size_t size)
@@ -93,6 +97,10 @@ public:
         { bool success = set_instrument(bank, index, ins); assert(success); (void)success; }
 
 private:
+    void end_lost_voices();
+
+    bool sostenuto_[16] = {};
+    bool sostenuto_used_ = false;
     unsigned emu_ = 0;
     struct Player_Deleter {
         void operator()(ADL_MIDIPlayer *p) const { adl_close(p); }

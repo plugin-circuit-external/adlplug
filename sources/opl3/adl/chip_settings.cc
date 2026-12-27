@@ -5,15 +5,13 @@
 
 #include "chip_settings.h"
 #include "player.h"
-#include "resources.h"
+#if !defined(ADLPLUG_HEADLESS)
+#include "ui/utility/emulator_icon.h"
+#endif
+#include <algorithm>
+#include <cstring>
 #include <mutex>
 #include <memory>
-
-RESOURCE(Res, emu_dosbox);
-RESOURCE(Res, emu_nuked);
-RESOURCE(Res, emu_nuked2);
-RESOURCE(Res, emu_opal);
-RESOURCE(Res, emu_java);
 
 std::unique_ptr<Emulator_Defaults> emulator_defaults_;
 std::mutex emulator_defaults_mutex_;
@@ -50,26 +48,12 @@ Emulator_Defaults &get_emulator_defaults()
     }
     defaults->default_index = (default_index != ~0u) ? default_index : 0;
 
+#if !defined(ADLPLUG_HEADLESS)
     //
     defaults->images.reset(new Image[count]);
-    Image icon_dosbox = ImageFileFormat::loadFrom(Res::emu_dosbox.data, Res::emu_dosbox.size);
-    Image icon_nuked = ImageFileFormat::loadFrom(Res::emu_nuked.data, Res::emu_nuked.size);
-    Image icon_nuked2 = ImageFileFormat::loadFrom(Res::emu_nuked2.data, Res::emu_nuked2.size);
-    Image icon_opal = ImageFileFormat::loadFrom(Res::emu_opal.data, Res::emu_opal.size);
-    Image icon_java = ImageFileFormat::loadFrom(Res::emu_java.data, Res::emu_java.size);
-    unsigned nth_icon_nuked = 0;
-    for (unsigned i = 0; i < count; ++i) {
-        const String &name = defaults->choices[i];
-        String lowerName = name.toLowerCase();
-        if (lowerName.startsWith("dosbox"))
-            defaults->images[i] = icon_dosbox;
-        else if (lowerName.startsWith("nuked"))
-            defaults->images[i] = (nth_icon_nuked++ == 0) ? icon_nuked : icon_nuked2;
-        else if (lowerName.startsWith("opal"))
-            defaults->images[i] = icon_opal;
-        else if (lowerName.startsWith("java"))
-            defaults->images[i] = icon_java;
-    }
+    for (unsigned i = 0; i < count; ++i)
+        defaults->images[i] = create_emulator_icon(defaults->choices[i]);
+#endif
 
     emulator_defaults_ = std::move(defaults_u);
     return *defaults;

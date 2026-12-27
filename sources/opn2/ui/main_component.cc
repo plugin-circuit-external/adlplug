@@ -1020,10 +1020,8 @@ void Main_Component::buttonClicked (Button* buttonThatWasClicked)
     else if (buttonThatWasClicked == btn_panic.get())
     {
         //[UserButtonCode_btn_panic] -- add your button handler code here..
-        AdlplugAudioProcessor &proc = *proc_;
-        std::unique_lock<std::mutex> lock = proc.acquire_player_nonrt();
-        if (proc.is_playback_ready())
-            proc.panic_nonrt();
+        Messages::User::Panic msg;
+        write_to_processor(msg.tag, &msg, sizeof(msg));
         //[/UserButtonCode_btn_panic]
     }
     else if (buttonThatWasClicked == btn_bank_load.get())
@@ -1041,19 +1039,13 @@ void Main_Component::buttonClicked (Button* buttonThatWasClicked)
     else if (buttonThatWasClicked == btn_emulator.get())
     {
         //[UserButtonCode_btn_emulator] -- add your button handler code here..
-        int selection = select_emulator_by_menu();
-        if (selection != 0 && (unsigned)(selection - 1) != chip_settings_.emulator) {
-            AudioParameterChoice &p = *pb.p_emulator;
-            p.beginChangeGesture();
-            p = selection - 1;
-            p.endChangeGesture();
-        }
+        select_emulator_by_menu();
         //[/UserButtonCode_btn_emulator]
     }
     else if (buttonThatWasClicked == btn_algo_help.get())
     {
         //[UserButtonCode_btn_algo_help] -- add your button handler code here..
-        CallOutBox::launchAsynchronously(new Algorithm_Help, btn_algo_help->getBounds(), this);
+        CallOutBox::launchAsynchronously(std::make_unique<Algorithm_Help>(), btn_algo_help->getBounds(), this);
         //[/UserButtonCode_btn_algo_help]
     }
     else if (buttonThatWasClicked == btn_lfo_enable.get())

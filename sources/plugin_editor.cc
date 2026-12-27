@@ -69,6 +69,12 @@ void AdlplugAudioProcessorEditor::resized()
     main->setBounds(bounds);
 }
 
+void AdlplugAudioProcessorEditor::reload_configuration()
+{
+    conf_->load_default();
+    main_->configuration_changed();
+}
+
 void AdlplugAudioProcessorEditor::process_notifications()
 {
     AdlplugAudioProcessor &proc = proc_;
@@ -119,7 +125,7 @@ void AdlplugAudioProcessorEditor::process_notifications()
             auto &body = *(const Messages::Fx::NotifyBankTitle *)msg.data;
             char title[64 + 1] {};
             memcpy(title, body.title, 64);
-            main->on_change_bank_title(title, dontSendNotification);
+            main->on_change_bank_title(String::createStringFromData(title, (int)strlen(title)), dontSendNotification);
             break;
         }
         default:

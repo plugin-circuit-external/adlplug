@@ -14,6 +14,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <functional>
 class AdlplugAudioProcessor;
 struct Parameter_Block;
 class Configuration;
@@ -33,6 +34,7 @@ public:
 
     void setup_generic_components();
 
+    void configuration_changed();
     void request_state_from_processor();
 
     bool is_percussion_channel(unsigned channel) const;
@@ -55,6 +57,7 @@ public:
     void handle_selected_program(int selection);
     void handle_edit_program();
     void handle_add_program();
+    void handle_program_menu(int selection);
 
     void create_image_overlay(Component &component, Image image, float ratio);
 
@@ -68,16 +71,27 @@ public:
 
     void update_emulator_icon();
     void build_emulator_menu(PopupMenu &menu);
-    int select_emulator_by_menu();
+    void select_emulator_by_menu();
 
     void handle_load_bank(Component *clicked);
+    void handle_load_menu(int selection, int first_pak_item);
     void handle_save_bank(Component *clicked);
+    void handle_save_menu(int selection);
     void load_bank(const File &file, int format);
     void load_single_instrument(uint32_t program, const File &file, int format);
     void load_bank_mem(const uint8_t *mem, size_t length, const String &bank_name, int format);
     void load_single_instrument_mem(uint32_t program, const uint8_t *mem, size_t length, const String &bank_name, int format);
     void save_bank(const File &file);
     void save_single_instrument(uint32_t program, const File &file);
+
+    // The dialogs return at once, the callback runs when the user has chosen
+    // something, unless the editor is gone by then
+    void show_menu(PopupMenu &menu, Component &target, std::function<void(int)> callback);
+    void confirm(const String &title, const String &message, std::function<void()> callback);
+    void show_warning(const String &title, const String &message);
+    void choose_file(const String &title, const File &initial, const String &filter, bool save,
+                     std::function<void(const File &)> callback);
+    static File file_in_directory(const File &directory, const String &name, const char *extension);
 
     void handle_change_keymap();
     void handle_change_octave(int diff);
@@ -109,7 +123,7 @@ private:
         double &linmin, double &linmax, double &dbmin, double &dbmax) const;
 
 protected:
-    bool write_to_processor(
+    void write_to_processor(
         User_Message tag, const void *msgbody, unsigned msgsize);
 
     AdlplugAudioProcessor *proc_ = nullptr;
@@ -132,6 +146,7 @@ protected:
     std::map<String, std::unique_ptr<Timer>> parameters_delayed_;
 
     File bank_directory_;
+    std::unique_ptr<FileChooser> file_chooser_;
 
     MidiKeyboardState midi_kb_state_;
     int midi_kb_octave_ = 6;

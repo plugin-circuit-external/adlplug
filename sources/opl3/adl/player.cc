@@ -4,6 +4,9 @@
 //          http://www.boost.org/LICENSE_1_0.txt)
 
 #include "player.h"
+#include <adlmidi_midiplay.hpp>
+#include <adlmidi_opl3.hpp>
+#include <chips/opl_chip_base.h>
 #include <stdexcept>
 
 void Player::init(unsigned sample_rate)
@@ -25,6 +28,72 @@ bool Player::set_num_4ops(unsigned count)
         count = adl_getNumFourOpsChnObtained(player_.get());
     }
     return adl_setNumFourOpsChn(player_.get(), count) >= 0;
+}
+
+void Player::panic()
+{
+    // A drum note which has just started goes on after its end for a moment. It
+    // would try to end on a chip which may be gone by then.
+    MIDIplay *play = reinterpret_cast<MIDIplay *>(player_->adl_midiPlayer);
+    for (MIDIplay::MIDIchannel &channel : play->m_midiChannels) {
+        for (MIDIplay::MIDIchannel::notes_iterator i = channel.activenotes.begin(); !i.is_end(); ++i)
+            i->value.ttl = 0;
+        channel.extended_note_count = 0;
+    }
+    adl_panic(player_.get());
+}
+
+void Player::silence()
+{
+    panic();
+    adl_rt_resetState(player_.get());
+    cut_releases();
+    for (bool &held : sostenuto_)
+        held = false;
+    sostenuto_used_ = false;
+
+    // let the envelopes end
+    MIDIplay *play = reinterpret_cast<MIDIplay *>(player_->adl_midiPlayer);
+    OPL3 &synth = *play->m_synth;
+    for (unsigned chip = 0; chip < synth.m_numChips; ++chip)
+        synth.m_chips[chip]->generate32(play->m_outBuf, 512);
+
+    // and start again like new, as OPL3::reset does but without new chips. The
+    // Java emulator has no reset: only its vibrato and tremolo go on.
+    static const uint16_t setup[] = {
+        0x004, 96, 0x004, 128, 0x105, 0, 0x105, 1, 0x105, 0, 0x001, 32, 0x105, 1};
+    for (unsigned chip = 0; chip < synth.m_numChips; ++chip) {
+        synth.m_chips[chip]->reset();
+        for (unsigned i = 0; i < sizeof(setup) / sizeof(setup[0]); i += 2)
+            synth.writeRegI(chip, setup[i], setup[i + 1]);
+    }
+    synth.updateChannelCategories();
+    synth.silenceAll();
+    for (unsigned chip = 0; chip < synth.m_numChips; ++chip)  // it writes the last pitches
+        for (unsigned channel = 0; channel < 18; ++channel)
+            synth.writeRegI(chip, (channel / 9) * 0x100 + 0xb0 + channel % 9, 0);
+
+    play->TickIterators(3600);  // no voice counts as just released
+    for (MIDIplay::MIDIchannel &channel : play->m_midiChannels)
+        channel.is_xg_percussion = false;
+}
+
+void Player::cut_releases()
+{
+    MIDIplay *play = reinterpret_cast<MIDIplay *>(player_->adl_midiPlayer);
+    OPL3 &synth = *play->m_synth;
+    static const uint8_t operators[18] =
+        {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21};
+
+    // Every note sets these registers when it starts
+    for (unsigned chip = 0; chip < synth.m_numChips; ++chip) {
+        for (unsigned side = 0; side < 2; ++side) {
+            for (uint8_t op : operators) {
+                synth.writeRegI(chip, side * 0x100 + 0x40 + op, 0x3f);  // level
+                synth.writeRegI(chip, side * 0x100 + 0x80 + op, 0xff);  // release
+            }
+        }
+    }
 }
 
 void Player::play_midi(const uint8_t *msg, unsigned len)
@@ -60,6 +129,12 @@ void Player::play_midi(const uint8_t *msg, unsigned len)
         break;
     case 0b1011:
         if (len < 3) break;
+        if (msg[1] == 66) {
+            sostenuto_[channel] = msg[2] >= 64;
+            sostenuto_used_ = true;
+        }
+        else if (msg[1] == 121)
+            sostenuto_[channel] = false;
         adl_rt_controllerChange(pl, channel, msg[1], msg[2]);
         break;
     case 0b1100:
@@ -73,8 +148,26 @@ void Player::play_midi(const uint8_t *msg, unsigned len)
     }
 }
 
+void Player::end_lost_voices()
+{
+    // The library takes a voice from a note held by the sostenuto pedal and lets
+    // the note start it again with the next vibrato. Nothing ends the voice then.
+    MIDIplay *play = reinterpret_cast<MIDIplay *>(player_->adl_midiPlayer);
+    for (unsigned i = 0; i < 16; ++i) {
+        const MIDIplay::MIDIchannel &channel = play->m_midiChannels[i];
+        if (channel.sustain || sostenuto_[i] || !channel.activenotes.empty())
+            return;
+    }
+    for (unsigned c = 0; c < play->m_synth->m_numChannels; ++c)
+        play->m_synth->noteOff(c);
+    sostenuto_used_ = false;
+}
+
 void Player::generate(float *left, float *right, unsigned nframes, unsigned stride)
 {
+    if (sostenuto_used_)
+        end_lost_voices();
+
     ADLMIDI_AudioFormat format;
     format.type = ADLMIDI_SampleType_F32;
     format.containerSize = sizeof(float);
