@@ -52,11 +52,15 @@ void Player::silence()
         held = false;
     sostenuto_used_ = false;
 
-    // let the envelopes end
+    // Let the envelopes end. The other emulators are reset below, but the Java
+    // one needs its time, which is 13 ms of a chip.
     MIDIplay *play = reinterpret_cast<MIDIplay *>(player_->adl_midiPlayer);
     OPL3 &synth = *play->m_synth;
+    const bool java = emulator() == ADLMIDI_EMU_JAVA;
+    const unsigned blocks = java ? 1 + play->m_setup.PCM_RATE / 38400 : 1;
     for (unsigned chip = 0; chip < synth.m_numChips; ++chip)
-        synth.m_chips[chip]->generate32(play->m_outBuf, 512);
+        for (unsigned i = 0; i < blocks; ++i)
+            synth.m_chips[chip]->generate32(play->m_outBuf, 512);
 
     // and start again like new, as OPL3::reset does but without new chips. The
     // Java emulator has no reset: only its vibrato and tremolo go on.

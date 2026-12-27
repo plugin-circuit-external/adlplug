@@ -11,7 +11,8 @@ Build: `scripts/build-port.sh ../adlplug adlplug` (or `opnplug`) in `circuit-for
 **The banks.** Most of the original's banks are taken from games and sound drivers, and none of those has a licence. That includes
 both default banks. None of them is in the bundles. The plugins open with *Basic FM instruments* instead: 128 melodic
 instruments in the order of General MIDI and 61 drums, computed by `wclap/banks/make_banks.py` from plain descriptions (ratio, brightness,
-attack, decay), without any existing bank. So the first sound is not the original's. *Load from collection* also has DMXOPL3 or
+attack, decay), without any existing bank. The times are meant for middle C and get shorter towards higher keys. Measured on both
+chips at three keys, most lie within a factor of 1.6 of what was meant (the chips only have coarse steps). So the first sound is not the original's. *Load from collection* also has DMXOPL3 or
 DMXOPN2 (MIT). Your own `.wopl`, `.wopn`, `.opli`, `.opni` and `.sbi` files can be loaded and saved as in the original.
 `resources/*/banks.pak` and `sources/resources.cc` are still in the tree, but not compiled.
 
@@ -69,6 +70,8 @@ Not tested: a native host with the page, other browsers beyond the kit's check, 
   - a note held with the sostenuto pedal whose voice was taken by another could hang
   - numbers from states and messages were used without a check, and names of 32 characters read too far
   - names in UTF-8 were shown wrongly and could be cut within a character
+- **Edits of a part** name the program they were made for (`User_Message::EditPart`). The module refuses one that arrives after the part
+  plays something else, by MIDI or a state of the host: it would overwrite that program with the sound of the one before.
 - **Dialogs** are asynchronous.
 - **`ADLPLUG_HEADLESS`:** the module is built without the editor.
 

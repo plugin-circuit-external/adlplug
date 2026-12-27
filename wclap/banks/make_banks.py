@@ -72,6 +72,12 @@ def pluck(m, i, d, md, fb=0, r=.2, **k):
     return P(S(m=m, i=i, d=d, md=md, r=r, fb=fb, **k))
 
 
+def short(m, i, d, md, fb=0, r=.2, **k):
+    """A pluck so short that it needs two voices to be as loud as the others"""
+    x = dict(m=m, i=i, d=d, md=md, r=r, fb=fb, **k)
+    return P(S(**x), S(cent=2, **x))
+
+
 def bell(c, m, i, d, md=None, **k):
     return P(S(c=c, m=m, i=i, d=d, r=d * .6, md=md or d * .6, ks=1, **k), S(c=1, m=.5, i=.2, d=d * 1.3, r=d * .6, l=7))
 
@@ -99,8 +105,8 @@ MELODIC = [
     bell(6, 5, .5, 1.6, .2),
     bell(4, 12, .7, 3, .8),
     P(S(c=4, m=1, i=.4, d=4, md=1, trem=1, r=1), S(c=1, m=4, i=.3, d=5, md=.3, trem=1, r=1, l=4)),
-    pluck(4, 1.0, .5, .1),
-    pluck(3, 1.8, .22, .06),
+    short(4, 1.0, .5, .1),
+    short(3, 1.8, .22, .06),
     P(S(c=1, m=3, i=1.6, d=6, md=3, r=2), S(c=2, m=5, i=1.8, d=5, md=2.5, r=2, l=4, cent=6)),
     pluck(3, 1.6, 1.6, .5, fb=3),
     # organs
@@ -117,7 +123,7 @@ MELODIC = [
     P(S(m=3, i=1.9, d=4, md=1.2, fb=3), S(m=5, i=.8, d=2, md=.4, l=8, cent=4)),
     pluck(1, 1.2, 4, 1.5, fb=1),
     pluck(3, 1.1, 4, 1.4, fb=4),
-    pluck(3, 1.8, .25, .15, fb=4, r=.08),
+    short(3, 1.8, .25, .15, fb=4, r=.08),
     P(*both(5, m=1, i=3.2, d=6, s=8, md=6, ms=6, fb=5, r=.12)),
     P(*both(8, m=2, i=4.5, d=8, s=4, md=8, ms=4, fb=6, r=.12)),
     P(S(c=2, m=1, i=.8, d=8, s=10, md=6, ms=10, fb=2), S(c=3, m=1, i=.5, d=6, l=5)),
@@ -138,7 +144,7 @@ MELODIC = [
     strings(.12, 1.6, trem=1),
     P(S(m=1, i=1.6, d=.5, md=.3, fb=4, r=.15), S(m=2, i=1.0, d=.4, md=.2, l=3, r=.15, cent=7)),
     pluck(2, 1.1, 2.5, .3, fb=0, r=.8),
-    P(S(c=.5, m=1, i=.9, d=1.6, md=.3, fb=4, r=.8), S(c=1, m=.5, i=.8, d=.6, md=.1, l=5, r=.4)),
+    P(S(c=1, m=2, i=.9, d=1.6, md=.3, fb=4, r=.8), S(c=2, m=1, i=.8, d=.6, md=.1, l=5, r=.4)),
     # ensembles
     strings(.14, 1.7),
     strings(.3, 1.4, r=.7),
@@ -213,11 +219,11 @@ MELODIC = [
     reed(2, 2.4, fb=4, a=.02),
     # tuned percussion
     bell(6, 9, .8, 1.2, .3),
-    pluck(9, 2.0, .35, .12, fb=2),
+    short(9, 2.0, .35, .12, fb=2),
     P(S(c=1, m=4, i=1.4, d=1.6, md=.4, r=.6), S(c=2, m=5, i=1.0, d=1, md=.3, r=.5, l=4, cent=8)),
-    pluck(5, 1.5, .12, .03, fb=4),
+    short(5, 1.5, .12, .03, fb=4),
     P(S(c=.5, m=1, i=1.8, d=.7, md=.12, fb=3, r=.4)),
-    P(S(c=1, m=1, i=1.8, d=1, md=.25, r=.5)),
+    P(S(c=.5, m=.5, i=1.8, d=1, md=.25, r=.5)),
     P(S(c=.5, m=1, i=2.8, d=.8, md=.3, fb=5, r=.4)),
     P(S(c=5, m=8, i=6, a=1.2, d=2, r=.08, ma=.4, md=9, fb=7)),
     # noises
@@ -271,7 +277,7 @@ DRUMS = {
     40: drum(S(c=4, m=8, i=8, d=.2, md=.6, fb=7, r=.2, ks=0), S(c=1, m=1, i=2.2, d=.14, md=.06, r=.14, l=3, ks=0), note=58),
     41: skin(40, .5), 42: metal(82, .07, l=3), 43: skin(43, .48), 44: metal(80, .06, l=6), 45: skin(47, .45), 46: metal(82, .5, l=3),
     47: skin(50, .42), 48: skin(54, .4), 49: metal(76, 1.8, i=8, c=4, m=9), 50: skin(58, .37),
-    51: drum(S(c=5, m=7, i=1.6, d=1.4, md=.9, r=1.4, ks=0), S(c=7, m=12, i=5, d=.7, md=1, fb=0, r=.7, l=8, ks=0), note=79),
+    51: drum(S(c=5, m=7, i=1.6, d=2.6, md=1.6, r=1.4, ks=0), S(c=7, m=12, i=5, d=1.3, md=1.6, fb=0, r=.7, l=8, ks=0), note=79),
     52: metal(72, 1.4, i=9, c=3, m=10), 53: drum(S(c=4, m=7, i=1.0, d=1.2, md=.7, r=1.2, ks=0), S(c=3, m=5, i=.7, d=1, md=.4, r=1, l=5, ks=0), note=82),
     54: metal(86, .16, i=5, c=6, m=9), 55: metal(80, .9, i=8), 56: drum(S(c=2, m=3, i=1.5, d=.25, md=.12, r=.25, ks=0), note=72),
     57: metal(74, 1.6, i=8, c=4, m=9), 58: drum(S(c=2, m=12, i=5, a=.004, d=.8, md=1, fb=6, r=.8, trem=1, ks=0), note=60),
@@ -353,11 +359,12 @@ def opn_key_scale(key, ks):
 
 
 def opn_operator(mult, level, a, d, s, r, x, detune, key):
-    # 96 dB take 57.7 ms at the rate 48 of 0 to 63, and twice as long 4 below. An attack takes about an eighth of it
-    rate = lambda seconds60: clamp((48 - 4 * math.log2(seconds60 * 1.6 / .0577) - opn_key_scale(key, x["ks"])) / 2, 1, 31)
+    # 96 dB take 50 ms at the rate 48 of 0 to 63 (measured on Gens), and twice as long 4 below. An attack takes about an eighth of it.
+    # The release has steps of a factor of two only: rather a bit too long than too short
+    rate = lambda seconds60: clamp((48 - 4 * math.log2(seconds60 * 1.6 / .05) - opn_key_scale(key, x["ks"])) / 2, 1, 31)
     attack = 31 if a <= .002 else rate(a * 8 / 1.6)
     sustain = 15 if s >= 45 else clamp(s / 3, 0, 14)
-    release = clamp((48 - 4 * math.log2(r * 1.6 / .0577) - opn_key_scale(key, x["ks"]) - 2) / 4, 1, 15)
+    release = clamp((48 - 4 * math.log2(r * 1.6 / .05) - opn_key_scale(key, x["ks"]) - 2.7) / 4, 1, 15)
     number = 0 if mult == .5 else mult
     fades = s >= 45
     return bytes([detune << 4 | number, clamp(level / .75, 0, 127), x["ks"] << 6 | attack, x["trem"] << 7 | rate(d),
